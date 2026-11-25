@@ -221,3 +221,29 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ===== DATA304 final project =====
+# Course documents (assignment spec, AWS guide, report drafts)
+*.pdf
+
+# Provided dataset: graders already have it; do not commit
+catalog.json
+train_gold.json
+test_queries.json
+category_taxonomy.txt
+data/
+
+# Kaggle submissions and large intermediate artifacts
+*_final.csv
+submissions/
+outputs/
+checkpoints/
+cache/
+*.pt
+*.bin
+*.safetensors
+*.faiss
+*.npy
+*.pkl
+
+# NOTE: LLM prompt/output logs must be submitted -> keep llm_logs/ tracked
