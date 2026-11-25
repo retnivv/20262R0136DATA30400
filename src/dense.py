@@ -9,7 +9,8 @@ from sentence_transformers import SentenceTransformer
 from utils import (item_text, load_data, recall_at_k, save_predictions, set_seed,
                    topk_from_scores, train_val_split, write_submission)
 
-# e5 expects these prefixes (see the intfloat/e5-base-v2 model card)
+# e5 expects these prefixes (see the intfloat/e5-base-v2 model card).
+# set to "" in main() for models that weren't trained with them (e.g. plain BERT)
 Q_PREFIX, P_PREFIX = "query: ", "passage: "
 
 
@@ -36,6 +37,9 @@ def search(q_emb, item_emb, k=10, batch=2048):
 
 
 def main(args):
+    global Q_PREFIX, P_PREFIX
+    if "e5" not in args.model:
+        Q_PREFIX = P_PREFIX = ""
     set_seed()
     catalog, train, test = load_data(args.data_dir)
     _, val = train_val_split(train)
