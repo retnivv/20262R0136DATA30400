@@ -12,6 +12,10 @@ Kaggle column is filled in after submitting.
 | 2026-11-25 | BM25 | log, k1=5.0 b=1.0 | 0.1975 | 0.4865 | |
 | | dense (e5-base-v2) | mean of 5 review embeddings, max_len 256 | | | |
 | | dense (e5-base-v2) | 5 reviews concatenated, max_len 256 | | | |
+| | FT e5 + LTR | listwise (InfoNCE), 3 hard negs, 2 epochs | | | |
+| | FT e5 + LTR | pairwise (hinge, margin 0.1), 3 hard negs | | | |
+| | FT e5 + LTR | pointwise (BCE), 3 hard negs | | | |
+| | FT e5 + LTR | listwise, in-batch negatives only | | | |
 
 ## BM25 notes
 

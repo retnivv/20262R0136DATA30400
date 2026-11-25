@@ -41,6 +41,23 @@ Each retrieval script prints Recall@1/@10 on a fixed 2,000-query validation spli
 
 `python src/dense.py ... --limit 100` runs on a tiny subset to check the code on CPU.
 
+### Fine-tuning with learning-to-rank
+
+```bash
+bash run_finetune.sh data <studentID>            # all losses + ablation (GPU)
+python src/finetune.py --data_dir data --loss listwise   # single run
+```
+
+`src/finetune.py` fine-tunes `intfloat/e5-base-v2` on the train pairs (val split excluded). Batches hold each query's gold item, the other queries' gold items (in-batch negatives) and `--n_neg` hard negatives sampled from the top-30 wrong items of the untrained model. `--loss` picks the objective:
+
+| loss | objective |
+|---|---|
+| `pointwise` | BCE on every (query, item) score, gold = 1, negatives = 0 |
+| `pairwise` | hinge: gold score must exceed each negative by `--margin` |
+| `listwise` | InfoNCE: softmax over gold + negatives with temperature `--tau` |
+
+Checkpoints go to `outputs/ckpt/<name>/` (overwritten every epoch), mined negatives to `outputs/cache/`.
+
 ### On SageMaker
 
 Packages and `~/.cache` are wiped when the notebook stops, so keep the model cache inside the persistent folder:
@@ -58,6 +75,7 @@ pip install -r requirements.txt
 | `src/eda.py` | dataset statistics and plots |
 | `src/bm25.py` | sparse BM25 over title + store + features + description |
 | `src/dense.py` | bi-encoder retrieval with `intfloat/e5-base-v2` |
+| `src/finetune.py` | fine-tuning e5 with pointwise / pairwise / listwise ranking losses |
 | `docs/eda.md` | EDA findings |
 | `experiments.md` | all runs with validation / Kaggle scores |
 
