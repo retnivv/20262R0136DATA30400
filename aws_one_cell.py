@@ -7,6 +7,7 @@ RUN_DENSE = True                  # e5 zero-shot, mean + concat
 FT_LOSSES = ["listwise"]          # add "pairwise", "pointwise" later
 FT_INBATCH_ONLY = False           # ablation: listwise without hard negatives
 STUDENT_ID = "2021190616"
+AUTO_STOP = True                  # try to stop this notebook at the end (results stay in SageMaker/)
 
 import os, subprocess, sys, time, zipfile, glob
 from getpass import getpass
@@ -101,3 +102,18 @@ with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         for f in glob.glob(str(REPO / pattern)):
             z.write(f, Path(f).relative_to(REPO))
 print(f"\nsaved {zip_path} -> download it, then STOP the notebook in the console")
+
+# 7) stop the instance so it doesn't bill while nobody is looking.
+# Students may not have permission for this; then the 60-min idle auto-stop is the fallback.
+if AUTO_STOP:
+    try:
+        import json
+        import boto3
+        meta = json.load(open("/opt/ml/metadata/resource-metadata.json"))
+        name = meta["ResourceName"]
+        region = meta["ResourceArn"].split(":")[3]
+        print(f"stopping notebook '{name}' ({region}) ... files under SageMaker/ are kept")
+        boto3.client("sagemaker", region_name=region).stop_notebook_instance(NotebookInstanceName=name)
+    except Exception as e:
+        print(f"auto-stop didn't work ({type(e).__name__}: {e})")
+        print("-> stop it yourself in the console (otherwise it stops after 60 idle minutes)")
