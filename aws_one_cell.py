@@ -1,0 +1,103 @@
+# Paste this whole file into ONE cell of a SageMaker notebook (kernel: conda_pytorch) and run.
+# Before running: put catalog.json, train_gold.json, test_queries.json, category_taxonomy.txt
+# into /home/ec2-user/SageMaker/data/ (drag & drop in the JupyterLab file browser).
+# When it finishes, download results_*.zip and STOP the notebook in the console.
+
+RUN_DENSE = True                  # e5 zero-shot, mean + concat
+FT_LOSSES = ["listwise"]          # add "pairwise", "pointwise" later
+FT_INBATCH_ONLY = False           # ablation: listwise without hard negatives
+STUDENT_ID = "studentID"
+
+import os, subprocess, sys, time, zipfile, glob
+from getpass import getpass
+from pathlib import Path
+
+ROOT = Path("/home/ec2-user/SageMaker")
+REPO = ROOT / "20262R0136DATA30400"
+DATA = ROOT / "data"
+URL = "github.com/retnivv/20262R0136DATA30400.git"
+os.environ["HF_HOME"] = str(ROOT / "hf")          # keep model downloads after stop
+os.environ["GIT_TERMINAL_PROMPT"] = "0"           # fail instead of hanging on a password prompt
+
+
+def sh(cmd, log=None, show=True):
+    print(f"\n$ {cmd if show else '(command hidden)'}", flush=True)
+    t0 = time.time()
+    p = subprocess.Popen(cmd, shell=True, cwd=REPO if REPO.exists() else ROOT,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    f = open(log, "w") if log else None
+    for line in p.stdout:
+        if f:
+            f.write(line)
+        # progress bars flood the cell; keep the useful lines only
+        if "it/s" not in line and "s/it" not in line:
+            print(line, end="", flush=True)
+    p.wait()
+    if f:
+        f.close()
+    print(f"[{(time.time() - t0) / 60:.1f} min, exit {p.returncode}]", flush=True)
+    if p.returncode != 0:
+        raise RuntimeError(f"failed: {cmd if show else 'hidden command'}")
+
+
+# 1) GPU
+sh("nvidia-smi --query-gpu=name,memory.total --format=csv")
+
+# 2) code: clone once, pull afterwards
+if not REPO.exists():
+    try:
+        sh(f"git clone https://{URL} {REPO}")
+    except RuntimeError:
+        token = getpass("private repo -> GitHub token (not saved): ")
+        sh(f"git clone -q https://{token}@{URL} {REPO}", show=False)
+        sh(f"git -C {REPO} remote set-url origin https://{URL}")   # drop token from config
+else:
+    try:
+        sh("git pull --ff-only")
+    except RuntimeError:
+        print("git pull failed (private repo?) -> using the code already here")
+
+# 3) data
+need = ["catalog.json", "train_gold.json", "test_queries.json", "category_taxonomy.txt"]
+missing = [n for n in need if not (DATA / n).exists()]
+if missing:
+    raise SystemExit(f"put these files in {DATA} first: {missing}")
+
+# 4) packages (wiped on every stop). torch already comes with conda_pytorch.
+sh(f"{sys.executable} -m pip install -q transformers sentence-transformers scikit-learn")
+sh(f"{sys.executable} -c \"import torch, transformers, sentence_transformers as st, numpy; "
+   f"print('torch', torch.__version__, '| transformers', transformers.__version__, "
+   f"'| sentence-transformers', st.__version__, '| numpy', numpy.__version__)\"")
+
+# 5) experiments
+os.makedirs(REPO / "outputs" / "logs", exist_ok=True)
+py = f"{sys.executable} src"
+common = f"--data_dir {DATA} --student_id {STUDENT_ID}"
+jobs = []
+if RUN_DENSE:
+    jobs += [("dense_e5_mean", f"{py}/dense.py {common} --name dense_e5_mean --query_mode mean"),
+             ("dense_e5_concat", f"{py}/dense.py {common} --name dense_e5_concat --query_mode concat")]
+for loss in FT_LOSSES:
+    jobs.append((f"ft_{loss}_neg3", f"{py}/finetune.py {common} --loss {loss}"))
+if FT_INBATCH_ONLY:
+    jobs.append(("ft_listwise_neg0", f"{py}/finetune.py {common} --loss listwise --n_neg 0"))
+
+for name, cmd in jobs:
+    try:
+        sh(cmd, log=REPO / "outputs" / "logs" / f"{name}.log")
+    except RuntimeError as e:
+        print(f"!! {name} failed, moving on: {e}")
+
+# 6) summary + zip for download (checkpoints are too big, left out)
+print("\n===== validation results =====")
+for log in sorted(glob.glob(str(REPO / "outputs" / "logs" / "*.log"))):
+    for line in open(log):
+        if "[val]" in line:
+            print(Path(log).stem, "|", line.strip())
+
+zip_path = ROOT / f"results_{time.strftime('%m%d_%H%M')}.zip"
+with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+    for pattern in ["outputs/submissions/*.csv", "outputs/*_top10.json", "outputs/logs/*"]:
+        for f in glob.glob(str(REPO / pattern)):
+            z.write(f, Path(f).relative_to(REPO))
+print(f"\nsaved {zip_path} -> download it, then STOP the notebook in the console")
