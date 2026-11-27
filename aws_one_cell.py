@@ -1,13 +1,16 @@
 # Paste this whole file into ONE cell of a SageMaker notebook (kernel: conda_pytorch) and run.
 # Before running: put catalog.json, train_gold.json, test_queries.json, category_taxonomy.txt
 # into /home/ec2-user/SageMaker/data/ (drag & drop in the JupyterLab file browser).
-# When it finishes, download results_*.zip and STOP the notebook in the console.
+# At the end the results zip is downloaded by the browser and the notebook stops itself.
+# Keep the browser tab open until then, and check "Stopped" in the console afterwards.
 
-RUN_DENSE = True                  # e5 zero-shot, mean + concat
-FT_LOSSES = ["listwise"]          # add "pairwise", "pointwise" later
-FT_INBATCH_ONLY = False           # ablation: listwise without hard negatives
+RUN_DENSE = False                 # e5 zero-shot, mean + concat (done 11-27)
+FT_LOSSES = ["pairwise", "pointwise"]   # listwise done 11-27
+FT_INBATCH_ONLY = True            # ablation: listwise without hard negatives
 STUDENT_ID = "2021190616"
-AUTO_STOP = True                  # try to stop this notebook at the end (results stay in SageMaker/)
+AUTO_DOWNLOAD = True              # let the browser download the zip at the end
+AUTO_STOP = True                  # stop this notebook at the end (results stay in SageMaker/)
+STOP_DELAY = 90                   # seconds between the download and the stop
 
 import os, subprocess, sys, time, zipfile, glob
 from getpass import getpass
@@ -44,7 +47,7 @@ def sh(cmd, log=None, show=True):
 # 1) GPU
 sh("nvidia-smi --query-gpu=name,memory.total --format=csv")
 
-# 2) code: clone once, pull afterwards
+# 2) code: clone once, pull afterwards (private repo -> token, never written to disk)
 if not REPO.exists():
     try:
         sh(f"git clone https://{URL} {REPO}")
@@ -56,7 +59,15 @@ else:
     try:
         sh("git pull --ff-only")
     except RuntimeError:
-        print("git pull failed (private repo?) -> using the code already here")
+        token = getpass("GitHub token to update the code (Enter = keep the code already here): ")
+        if token.strip():
+            try:
+                sh(f"git pull -q --ff-only https://{token.strip()}@{URL} main", show=False)
+            except RuntimeError:
+                print("pull with token failed -> using the code already here")
+        else:
+            print("skipped -> using the code already here")
+sh("git log --oneline -1")
 
 # 3) data
 need = ["catalog.json", "train_gold.json", "test_queries.json", "category_taxonomy.txt"]
@@ -89,7 +100,7 @@ for name, cmd in jobs:
     except RuntimeError as e:
         print(f"!! {name} failed, moving on: {e}")
 
-# 6) summary + zip for download (checkpoints are too big, left out)
+# 6) summary + zip (all runs so far; checkpoints are too big, left out)
 print("\n===== validation results =====")
 for log in sorted(glob.glob(str(REPO / "outputs" / "logs" / "*.log"))):
     for line in open(log):
@@ -101,10 +112,28 @@ with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
     for pattern in ["outputs/submissions/*.csv", "outputs/*_top10.json", "outputs/logs/*"]:
         for f in glob.glob(str(REPO / pattern)):
             z.write(f, Path(f).relative_to(REPO))
-print(f"\nsaved {zip_path} -> download it, then STOP the notebook in the console")
+print(f"\nsaved {zip_path} ({zip_path.stat().st_size / 1e6:.1f} MB)")
 
-# 7) stop the instance so it doesn't bill while nobody is looking.
-# Students may not have permission for this; then the 60-min idle auto-stop is the fallback.
+# 7) download: the browser fetches /files/<zip> from this Jupyter server.
+# Works only while this tab is open; the link below is the manual fallback.
+if AUTO_DOWNLOAD:
+    from IPython.display import HTML, Javascript, display
+    rel = zip_path.relative_to(ROOT).as_posix()
+    display(HTML(f'<a href="/files/{rel}" download>click here if the download did not start: {rel}</a>'))
+    display(Javascript(f"""
+        let base = '/';
+        try {{ base = JSON.parse(document.getElementById('jupyter-config-data').textContent).baseUrl || '/'; }} catch (e) {{}}
+        const a = document.createElement('a');
+        a.href = base + 'files/{rel}';
+        a.download = '{zip_path.name}';
+        document.body.appendChild(a); a.click(); a.remove();
+    """))
+    if AUTO_STOP:
+        print(f"waiting {STOP_DELAY}s so the download can finish before the stop ...", flush=True)
+        time.sleep(STOP_DELAY)
+
+# 8) stop the instance so it doesn't bill while nobody is looking.
+# If this fails, the 60-min idle auto-stop is the fallback.
 if AUTO_STOP:
     try:
         import json
