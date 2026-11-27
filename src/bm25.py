@@ -87,7 +87,7 @@ if __name__ == "__main__":
     p.add_argument("--data_dir", default="data")
     p.add_argument("--out_dir", default="outputs")
     p.add_argument("--name", default="bm25")
-    p.add_argument("--student_id", default="studentID")
+    p.add_argument("--student_id", default="2021190616")
     p.add_argument("--k1", type=float, default=1.2)
     p.add_argument("--b", type=float, default=0.75)
     p.add_argument("--title_rep", type=int, default=1)

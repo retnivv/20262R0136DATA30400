@@ -6,7 +6,7 @@
 RUN_DENSE = True                  # e5 zero-shot, mean + concat
 FT_LOSSES = ["listwise"]          # add "pairwise", "pointwise" later
 FT_INBATCH_ONLY = False           # ablation: listwise without hard negatives
-STUDENT_ID = "studentID"
+STUDENT_ID = "2021190616"
 
 import os, subprocess, sys, time, zipfile, glob
 from getpass import getpass

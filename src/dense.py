@@ -92,7 +92,7 @@ if __name__ == "__main__":
     p.add_argument("--data_dir", default="data")
     p.add_argument("--out_dir", default="outputs")
     p.add_argument("--name", default="dense_e5")
-    p.add_argument("--student_id", default="studentID")
+    p.add_argument("--student_id", default="2021190616")
     p.add_argument("--model", default="intfloat/e5-base-v2")
     p.add_argument("--query_mode", choices=["mean", "concat"], default="mean")
     p.add_argument("--max_len", type=int, default=256)

@@ -4,7 +4,7 @@
 set -e
 
 DATA_DIR=${1:-data}
-STUDENT_ID=${2:-studentID}
+STUDENT_ID=${2:-2021190616}
 cd "$(dirname "$0")"
 
 python src/eda.py --data_dir "$DATA_DIR"

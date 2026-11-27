@@ -24,7 +24,7 @@ data/
 Everything at once:
 
 ```bash
-bash run_baselines.sh data <studentID>
+bash run_baselines.sh data              # student ID defaults to 2021190616
 ```
 
 Or step by step:
@@ -44,7 +44,7 @@ Each retrieval script prints Recall@1/@10 on a fixed 2,000-query validation spli
 ### Fine-tuning with learning-to-rank
 
 ```bash
-bash run_finetune.sh data <studentID>            # all losses + ablation (GPU)
+bash run_finetune.sh data               # all losses + ablation (GPU)
 python src/finetune.py --data_dir data --loss listwise   # single run
 ```
 
