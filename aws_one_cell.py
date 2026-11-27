@@ -5,8 +5,10 @@
 # Keep the browser tab open until then, and check "Stopped" in the console afterwards.
 
 RUN_DENSE = False                 # e5 zero-shot, mean + concat (done 11-27)
-FT_LOSSES = ["pairwise", "pointwise"]   # listwise done 11-27
+FT_LOSSES = ["listwise", "pairwise", "pointwise"]
 FT_INBATCH_ONLY = True            # ablation: listwise without hard negatives
+FT_EPOCHS = 4                     # 2-epoch runs (11-27) keep their own files; these get an _ep4 suffix
+EVAL_EVERY_EPOCH = True           # val R@10 after each epoch (~2-3 min extra per epoch)
 STUDENT_ID = "2021190616"
 AUTO_DOWNLOAD = True              # let the browser download the zip at the end
 AUTO_STOP = True                  # stop this notebook at the end (results stay in SageMaker/)
@@ -30,12 +32,17 @@ def sh(cmd, log=None, show=True):
     p = subprocess.Popen(cmd, shell=True, cwd=REPO if REPO.exists() else ROOT,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     f = open(log, "w") if log else None
-    for line in p.stdout:
-        if f:
-            f.write(line)
-        # progress bars flood the cell; keep the useful lines only
-        if "it/s" not in line and "s/it" not in line:
-            print(line, end="", flush=True)
+    try:
+        for line in p.stdout:
+            if f:
+                f.write(line)
+            # progress bars flood the cell; keep the useful lines only
+            if "it/s" not in line and "s/it" not in line:
+                print(line, end="", flush=True)
+    except KeyboardInterrupt:
+        # the stop button only interrupts this cell; kill the training process too
+        p.kill()
+        raise
     p.wait()
     if f:
         f.close()
@@ -89,10 +96,11 @@ jobs = []
 if RUN_DENSE:
     jobs += [("dense_e5_mean", f"{py}/dense.py {common} --name dense_e5_mean --query_mode mean"),
              ("dense_e5_concat", f"{py}/dense.py {common} --name dense_e5_concat --query_mode concat")]
-for loss in FT_LOSSES:
-    jobs.append((f"ft_{loss}_neg3", f"{py}/finetune.py {common} --loss {loss}"))
-if FT_INBATCH_ONLY:
-    jobs.append(("ft_listwise_neg0", f"{py}/finetune.py {common} --loss listwise --n_neg 0"))
+ft = f"{py}/finetune.py {common} --epochs {FT_EPOCHS}" + (" --eval_every_epoch" if EVAL_EVERY_EPOCH else "")
+runs = [(loss, 3) for loss in FT_LOSSES] + ([("listwise", 0)] if FT_INBATCH_ONLY else [])
+for loss, n_neg in runs:
+    name = f"ft_{loss}_neg{n_neg}" + ("" if FT_EPOCHS == 2 else f"_ep{FT_EPOCHS}")
+    jobs.append((name, f"{ft} --loss {loss} --n_neg {n_neg} --name {name}"))
 
 for name, cmd in jobs:
     try:
