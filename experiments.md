@@ -12,7 +12,7 @@ Kaggle column is filled in after submitting.
 | 2026-11-25 | BM25 | log, k1=5.0 b=1.0 | 0.1975 | 0.4865 | |
 | 2026-11-27 | dense (e5-base-v2) | mean of 5 review embeddings, max_len 256, zero-shot | 0.1380 | 0.4305 | |
 | 2026-11-27 | dense (e5-base-v2) | 5 reviews concatenated, max_len 256, zero-shot | 0.1940 | 0.4755 | |
-| | FT e5 + LTR | listwise (InfoNCE), 3 hard negs, 2 epochs | | | |
+| 2026-11-27 | FT e5 + LTR | listwise (InfoNCE, tau 0.05), concat query, 3 hard negs, 2 epochs | 0.3105 | 0.6290 | |
 | | FT e5 + LTR | pairwise (hinge, margin 0.1), 3 hard negs | | | |
 | | FT e5 + LTR | pointwise (BCE), 3 hard negs | | | |
 | | FT e5 + LTR | listwise, in-batch negatives only | | | |
@@ -23,6 +23,11 @@ Kaggle column is filled in after submitting.
 - Repeating the title 2-3x did not help (0.3745 / 0.3680).
 - Small b (0.5) was clearly worse; long docs need full length normalization.
 - Higher k1 helped up to ~3, then flat. Picked k1=3.0 b=1.0 rather than 5.0 since the gap is within noise (4 queries out of 2,000).
+
+## Dense / fine-tuning notes
+
+- Zero-shot e5 is below tuned BM25 (0.4755 vs 0.4845). Concatenating the 5 reviews beats averaging 5 separate embeddings (0.4755 vs 0.4305).
+- Listwise fine-tuning: 563 steps/epoch at bs 32, ~10 min/epoch on one L4; whole run incl. negative mining and test encoding 26.5 min. Loss 2.93 (step 50) -> 0.75 (end of epoch 2), still going down.
 
 ## Dense model choice
 
