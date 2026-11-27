@@ -10,7 +10,7 @@ Kaggle column is filled in after submitting.
 | 2026-11-25 | BM25 | log, k1=2.0 b=0.9 | 0.1880 | 0.4645 | |
 | 2026-11-25 | BM25 | log, k1=3.0 b=1.0 (**chosen**) | 0.1995 | 0.4845 | 0.51586 (public) |
 | 2026-11-25 | BM25 | log, k1=5.0 b=1.0 | 0.1975 | 0.4865 | |
-| | dense (e5-base-v2) | mean of 5 review embeddings, max_len 256 | | | |
+| 2026-11-27 | dense (e5-base-v2) | mean of 5 review embeddings, max_len 256, zero-shot | 0.1380 | 0.4305 | |
 | | dense (e5-base-v2) | 5 reviews concatenated, max_len 256 | | | |
 | | FT e5 + LTR | listwise (InfoNCE), 3 hard negs, 2 epochs | | | |
 | | FT e5 + LTR | pairwise (hinge, margin 0.1), 3 hard negs | | | |
