@@ -8,7 +8,7 @@ Kaggle column is filled in after submitting.
 | 2026-11-25 | BM25 | k1=1.2 b=0.75, binary query terms (default) | 0.1300 | 0.3735 | |
 | 2026-11-25 | BM25 | + log(1+tf) query weights | 0.1560 | 0.4120 | |
 | 2026-11-25 | BM25 | log, k1=2.0 b=0.9 | 0.1880 | 0.4645 | |
-| 2026-11-25 | BM25 | log, k1=3.0 b=1.0 (**chosen**) | 0.1995 | 0.4845 | |
+| 2026-11-25 | BM25 | log, k1=3.0 b=1.0 (**chosen**) | 0.1995 | 0.4845 | 0.51586 (public) |
 | 2026-11-25 | BM25 | log, k1=5.0 b=1.0 | 0.1975 | 0.4865 | |
 | | dense (e5-base-v2) | mean of 5 review embeddings, max_len 256 | | | |
 | | dense (e5-base-v2) | 5 reviews concatenated, max_len 256 | | | |
