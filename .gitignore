@@ -247,3 +247,6 @@ cache/
 *.pkl
 
 # NOTE: LLM prompt/output logs must be submitted -> keep llm_logs/ tracked
+
+# result bundles downloaded from SageMaker
+results_*.zip
