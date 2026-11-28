@@ -43,6 +43,15 @@ def train_val_split(train, n_val=2000, seed=SEED):
     return tr, va
 
 
+def smoke_subset(catalog, train, val, test, limit):
+    # tiny version of the data for checking code on CPU (same rule as finetune.py --limit)
+    train, val, test = train[:limit], val[:limit // 2], test[:limit // 2]
+    keep = {q["item_id"] for q in train + val}
+    catalog = [it for it in catalog if it["item_id"] in keep] + \
+              [it for it in catalog if it["item_id"] not in keep][:limit * 3]
+    return catalog, train, val, test
+
+
 def item_text(item, fields=("title", "store", "features", "description")):
     return " ".join(item[f] for f in fields if item.get(f))
 
