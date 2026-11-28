@@ -89,6 +89,12 @@ def main(args):
         s = zscore(ce) + w * zscore(hyb)
         return np.take_along_axis(idx, np.argsort(-s, axis=1), axis=1)
 
+    va_c = load_cands("val", val)
+    gold_val = np.array([pos_of[q["item_id"]] for q in val])
+
+    def recall(top, k):
+        return float((top[:, :k] == gold_val[:, None]).any(axis=1).mean())
+
     # ---- train
     tr_c = load_cands("train", train)
     tr_idx = tr_c["idx"][:, :args.neg_depth]
@@ -132,24 +138,22 @@ def main(args):
             ckpt.mkdir(parents=True, exist_ok=True)
             torch.save(model.state_dict(), ckpt / "model.pt")
             tok.save_pretrained(ckpt)
+        if args.eval_every_epoch and ep < args.epochs - 1:
+            idx, ce, hyb = rerank(val, va_c)
+            print(f"[val] ep {ep + 1} {args.name}  ce only R@10={recall(ranked(idx, ce, hyb, 0.0), 10):.4f}  "
+                  f"ce+hybrid(w=1) R@10={recall(ranked(idx, ce, hyb, 1.0), 10):.4f}", flush=True)
 
     # ---- val: CE alone vs CE + hybrid
-    va_c = load_cands("val", val)
     t0 = time.time()
     idx, ce, hyb = rerank(val, va_c)
     print(f"val reranked ({time.time() - t0:.0f}s)")
-    gold_val = np.array([pos_of[q["item_id"]] for q in val])
-
-    def recall(top, k):
-        return float((top[:, :k] == gold_val[:, None]).any(axis=1).mean())
-
     print(f"[val] hybrid top-{args.depth} (before rerank)  R@1={recall(idx, 1):.4f}  "
           f"R@10={recall(idx, 10):.4f}  R@{args.depth}={recall(idx, args.depth):.4f}")
     res = {}
     for w in args.weights:
         top = ranked(idx, ce, hyb, w)
-        res[w] = recall(top, 10)
-        print(f"[val] {args.name} w={w}  R@1={recall(top, 1):.4f}  R@10={res[w]:.4f}", flush=True)
+        res[w] = (recall(top, 10), recall(top, 1))  # ties on R@10 go to the better R@1
+        print(f"[val] {args.name} w={w}  R@1={res[w][1]:.4f}  R@10={res[w][0]:.4f}", flush=True)
     best = max(res, key=res.get)
     print(f"chosen w = {best} (w=0 is the cross-encoder alone)")
     np.savez_compressed(out / "cands" / f"{args.name}_val_scores.npz", idx=idx, ce=ce, hyb=hyb)
@@ -185,7 +189,8 @@ if __name__ == "__main__":
     p.add_argument("--neg_depth", type=int, default=30, help="sample training negatives from this many")
     p.add_argument("--group", type=int, default=8, help="1 gold + group-1 negatives per query")
     p.add_argument("--qbs", type=int, default=4, help="queries per step (pairs = qbs * group)")
-    p.add_argument("--epochs", type=int, default=1)
+    p.add_argument("--epochs", type=int, default=2)
+    p.add_argument("--eval_every_epoch", action="store_true")
     p.add_argument("--lr", type=float, default=2e-5)
     p.add_argument("--warmup", type=float, default=0.1)
     p.add_argument("--eval_bs", type=int, default=128)

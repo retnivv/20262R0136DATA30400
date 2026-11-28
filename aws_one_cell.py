@@ -107,7 +107,7 @@ for loss, n_neg in runs:
 if RUN_HYBRID:
     jobs.append(("hybrid", f"{py}/hybrid.py {common} --ckpt {HYBRID_CKPT}"))
 if RUN_RERANK:
-    jobs.append(("rerank_ce", f"{py}/rerank.py {common}"))
+    jobs.append(("rerank_ce", f"{py}/rerank.py {common} --epochs 2 --eval_every_epoch"))
 
 # stop here (not 2 hours later) if the code on this machine is too old for these jobs
 scripts = {cmd.split()[1] for _, cmd in jobs}
