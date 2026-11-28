@@ -5,10 +5,13 @@
 # Keep the browser tab open until then, and check "Stopped" in the console afterwards.
 
 RUN_DENSE = False                 # e5 zero-shot, mean + concat (done 11-27)
-FT_LOSSES = ["listwise", "pairwise", "pointwise"]
-FT_INBATCH_ONLY = True            # ablation: listwise without hard negatives
+FT_LOSSES = []                    # listwise / pairwise / pointwise, 4 epochs: done 11-27
+FT_INBATCH_ONLY = False           # ablation: listwise without hard negatives (done 11-27)
 FT_EPOCHS = 4                     # 2-epoch runs (11-27) keep their own files; these get an _ep4 suffix
 EVAL_EVERY_EPOCH = True           # val R@10 after each epoch (~2-3 min extra per epoch)
+RUN_HYBRID = True                 # BM25 + fine-tuned e5, writes candidates for the reranker
+HYBRID_CKPT = "outputs/ckpt/ft_listwise_neg3_ep4"
+RUN_RERANK = True                 # cross-encoder over the hybrid top-30 (needs RUN_HYBRID once)
 STUDENT_ID = "2021190616"
 AUTO_DOWNLOAD = True              # let the browser download the zip at the end
 AUTO_STOP = True                  # stop this notebook at the end (results stay in SageMaker/)
@@ -101,6 +104,16 @@ runs = [(loss, 3) for loss in FT_LOSSES] + ([("listwise", 0)] if FT_INBATCH_ONLY
 for loss, n_neg in runs:
     name = f"ft_{loss}_neg{n_neg}" + ("" if FT_EPOCHS == 2 else f"_ep{FT_EPOCHS}")
     jobs.append((name, f"{ft} --loss {loss} --n_neg {n_neg} --name {name}"))
+if RUN_HYBRID:
+    jobs.append(("hybrid", f"{py}/hybrid.py {common} --ckpt {HYBRID_CKPT}"))
+if RUN_RERANK:
+    jobs.append(("rerank_ce", f"{py}/rerank.py {common}"))
+
+# stop here (not 2 hours later) if the code on this machine is too old for these jobs
+scripts = {cmd.split()[1] for _, cmd in jobs}
+old = [s for s in scripts if not (REPO / s).exists()]
+if old:
+    raise SystemExit(f"{old} not found -> rerun and paste the GitHub token so the code gets updated")
 
 for name, cmd in jobs:
     try:
@@ -117,7 +130,8 @@ for log in sorted(glob.glob(str(REPO / "outputs" / "logs" / "*.log"))):
 
 zip_path = ROOT / f"results_{time.strftime('%m%d_%H%M')}.zip"
 with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-    for pattern in ["outputs/submissions/*.csv", "outputs/*_top10.json", "outputs/logs/*"]:
+    for pattern in ["outputs/submissions/*.csv", "outputs/*_top10.json", "outputs/logs/*",
+                    "outputs/cands/*.npz"]:
         for f in glob.glob(str(REPO / pattern)):
             z.write(f, Path(f).relative_to(REPO))
 print(f"\nsaved {zip_path} ({zip_path.stat().st_size / 1e6:.1f} MB)")
