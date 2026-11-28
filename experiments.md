@@ -1,22 +1,22 @@
 # Experiment log
 
 Validation = 2,000 train queries held out with seed 42 (`utils.train_val_split`), searched against the full 50k catalog.
-Kaggle column is filled in after submitting.
+Kaggle column = public leaderboard Recall@10 (submitted 2026-11-25 to 11-28, file `2021190616_<name>.csv`). Private scores come out after the deadline.
 
 | date | method | setting | val R@1 | val R@10 | Kaggle R@10 |
 |---|---|---|---|---|---|
 | 2026-11-25 | BM25 | k1=1.2 b=0.75, binary query terms (default) | 0.1300 | 0.3735 | |
 | 2026-11-25 | BM25 | + log(1+tf) query weights | 0.1560 | 0.4120 | |
 | 2026-11-25 | BM25 | log, k1=2.0 b=0.9 | 0.1880 | 0.4645 | |
-| 2026-11-25 | BM25 | log, k1=3.0 b=1.0 (**chosen**) | 0.1995 | 0.4845 | 0.51586 (public) |
+| 2026-11-25 | BM25 | log, k1=3.0 b=1.0 (**chosen**) | 0.1995 | 0.4845 | 0.51586 |
 | 2026-11-25 | BM25 | log, k1=5.0 b=1.0 | 0.1975 | 0.4865 | |
-| 2026-11-27 | dense (e5-base-v2) | mean of 5 review embeddings, max_len 256, zero-shot | 0.1380 | 0.4305 | |
-| 2026-11-27 | dense (e5-base-v2) | 5 reviews concatenated, max_len 256, zero-shot | 0.1940 | 0.4755 | |
-| 2026-11-27 | FT e5 + LTR | listwise (InfoNCE, tau 0.05), concat query, 3 hard negs, 2 epochs | 0.3105 | 0.6290 | |
-| 2026-11-27 | FT e5 + LTR | listwise, 3 hard negs, 4 epochs | 0.3005 | 0.6225 | |
-| 2026-11-27 | FT e5 + LTR | pairwise (hinge, margin 0.1), 3 hard negs, 4 epochs | 0.3070 | 0.6170 | |
-| 2026-11-27 | FT e5 + LTR | pointwise (BCE), 3 hard negs, 4 epochs | 0.1625 | 0.4425 | |
-| 2026-11-27 | FT e5 + LTR | listwise, in-batch negatives only, 4 epochs | 0.2820 | 0.6020 | |
+| 2026-11-27 | dense (e5-base-v2) | mean of 5 review embeddings, max_len 256, zero-shot | 0.1380 | 0.4305 | 0.45311 |
+| 2026-11-27 | dense (e5-base-v2) | 5 reviews concatenated, max_len 256, zero-shot | 0.1940 | 0.4755 | 0.47890 |
+| 2026-11-27 | FT e5 + LTR | listwise (InfoNCE, tau 0.05), concat query, 3 hard negs, 2 epochs | 0.3105 | 0.6290 | 0.63933 |
+| 2026-11-27 | FT e5 + LTR | listwise, 3 hard negs, 4 epochs | 0.3005 | 0.6225 | **0.65948** |
+| 2026-11-27 | FT e5 + LTR | pairwise (hinge, margin 0.1), 3 hard negs, 4 epochs | 0.3070 | 0.6170 | 0.63541 |
+| 2026-11-27 | FT e5 + LTR | pointwise (BCE), 3 hard negs, 4 epochs | 0.1625 | 0.4425 | 0.46218 |
+| 2026-11-27 | FT e5 + LTR | listwise, in-batch negatives only, 4 epochs | 0.2820 | 0.6020 | 0.62735 |
 
 Val R@10 after each epoch (4-epoch runs, LR decays linearly to 0 over 4 epochs):
 
@@ -42,6 +42,11 @@ Val R@10 after each epoch (4-epoch runs, LR decays linearly to 0 over 4 epochs):
 - Listwise >= pairwise > in-batch-only >> pointwise. Hard negatives add ~0.02 (0.6225 vs 0.6020).
 - Pointwise is even below zero-shot e5 (0.4425 vs 0.4755): BCE pushes each score to an absolute 0/1 target instead of ranking the gold item above the others for the same query.
 - Timing on L4: ~10 min/epoch with 3 hard negs, ~5 min/epoch in-batch only; per-epoch eval ~2-3 min.
+
+## Kaggle vs validation
+
+- Kaggle public is ~0.01-0.04 above val for every run; the ranking of methods is the same except listwise 2 vs 4 epochs.
+- Listwise 4 epochs: val 0.6225 < 0.6290 (2 epochs), but Kaggle 0.65948 > 0.63933. Both gaps are within noise (val SE ~0.011, public is only part of the test set), so treat the two as roughly tied; 4 epochs is the current best submission.
 
 ## Dense model choice
 
