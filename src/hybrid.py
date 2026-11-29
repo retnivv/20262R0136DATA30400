@@ -113,7 +113,7 @@ if __name__ == "__main__":
     p.add_argument("--out_dir", default="outputs")
     p.add_argument("--name", default="hybrid_bert")
     p.add_argument("--student_id", default="2021190616")
-    p.add_argument("--ckpt", default="outputs/ckpt/ft_bert_listwise_neg3_ep4", help="fine-tuned bi-encoder folder")
+    p.add_argument("--ckpt", default="outputs/ckpt/ft_bert_listwise_neg3_ep8", help="fine-tuned bi-encoder folder")
     p.add_argument("--prefix", choices=["none", "e5"], default="none",
                    help="e5 only: the query:/passage: prefixes used in fine-tuning")
     p.add_argument("--k1", type=float, default=3.0)

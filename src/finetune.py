@@ -195,7 +195,12 @@ def main(args):
     sched = get_linear_schedule_with_warmup(opt, int(steps * args.warmup), steps)
     rng = np.random.default_rng(SEED)
 
-    log = []
+    # early stopping: keep the epoch with the best val (R@10, then R@1); stop after `patience`
+    # epochs without improvement. The best weights are what gets saved and used for test.
+    if args.patience:
+        args.eval_every_epoch = True
+    log, best, best_ep, best_state, bad = [], (-1.0, -1.0), 0, None, 0
+    ckpt = out / "ckpt" / args.name
     for ep in range(args.epochs):
         ret.model.train()
         perm = rng.permutation(len(train))
@@ -236,18 +241,34 @@ def main(args):
                       f"loss {run_loss / args.log_every:.4f} ({time.time() - t0:.0f}s)")
                 run_loss = 0.0
 
-        ckpt = out / "ckpt" / args.name
-        if not args.limit:
-            # overwrite every epoch so a stopped notebook doesn't lose everything
-            ret.model.bert.save_pretrained(ckpt)
-            ret.tok.save_pretrained(ckpt)
-        if args.eval_every_epoch or ep == args.epochs - 1:
-            item_emb, val_pred, r1, r10 = evaluate(ret, val, catalog, item_ids)
-            print(f"[val] ep {ep + 1} {args.name}  R@1={r1:.4f}  R@10={r10:.4f}")
-            log.append({"epoch": ep + 1, "R@1": r1, "R@10": r10})
+        if not (args.eval_every_epoch or ep == args.epochs - 1):
+            if not args.limit:
+                # not evaluated this epoch: still save so a stopped notebook doesn't lose everything
+                ret.model.bert.save_pretrained(ckpt)
+                ret.tok.save_pretrained(ckpt)
+            continue
+        e_item_emb, e_val_pred, r1, r10 = evaluate(ret, val, catalog, item_ids)
+        log.append({"epoch": ep + 1, "R@1": r1, "R@10": r10})
+        improved = (r10, r1) > best
+        print(f"[val] ep {ep + 1} {args.name}  R@1={r1:.4f}  R@10={r10:.4f}" + ("  (best so far)" if improved else ""))
+        if improved:
+            best, best_ep, bad = (r10, r1), ep + 1, 0
+            item_emb, val_pred = e_item_emb, e_val_pred
+            best_state = {k: v.detach().cpu().clone() for k, v in ret.model.state_dict().items()}
+            if not args.limit:
+                ret.model.bert.save_pretrained(ckpt)  # the checkpoint folder always holds the best epoch
+                ret.tok.save_pretrained(ckpt)
+        else:
+            bad += 1
+            if args.patience and bad >= args.patience:
+                print(f"early stop after epoch {ep + 1}: no val improvement for {bad} epochs")
+                break
 
+    print(f"[val] best epoch {best_ep} {args.name}  R@1={best[1]:.4f}  R@10={best[0]:.4f}")
+    ret.model.load_state_dict(best_state)  # test uses the best epoch, not the last one
     (out / "logs").mkdir(parents=True, exist_ok=True)
-    (out / "logs" / f"{args.name}.json").write_text(json.dumps({"args": vars(args), "val": log}, indent=2))
+    (out / "logs" / f"{args.name}.json").write_text(json.dumps(
+        {"args": vars(args), "val": log, "best_epoch": best_ep, "stopped_epoch": log[-1]["epoch"]}, indent=2))
     save_predictions(out / f"{args.name}_val_top10.json", [q["query_id"] for q in val], val_pred.tolist())
     if args.skip_test:
         return
@@ -284,6 +305,9 @@ if __name__ == "__main__":
     p.add_argument("--warmup", type=float, default=0.1)
     p.add_argument("--log_every", type=int, default=50)
     p.add_argument("--eval_every_epoch", action="store_true")
+    p.add_argument("--patience", type=int, default=0,
+                   help="early stopping: stop after this many epochs without val improvement (0 = off); "
+                        "turns on --eval_every_epoch, the best epoch is kept")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--skip_test", action="store_true")
     a = p.parse_args()

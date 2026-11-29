@@ -56,12 +56,12 @@ python src/finetune.py --data_dir data --loss listwise   # single run
 | `pairwise` | hinge: gold score must exceed each negative by `--margin` |
 | `listwise` | InfoNCE: softmax over gold + negatives with temperature `--tau` |
 
-Checkpoints go to `outputs/ckpt/<name>/` (overwritten every epoch), mined negatives to `outputs/cache/`.
+`--patience N` turns on early stopping: val Recall@10 is checked after every epoch, training stops after N epochs without improvement, and the best epoch is the one saved to `outputs/ckpt/<name>/` and used for the test predictions (`run_finetune.sh` uses up to 8 epochs, patience 2). Mined negatives go to `outputs/cache/`.
 
 ### Hybrid retrieval and cross-encoder reranking
 
 ```bash
-python src/hybrid.py --data_dir data --ckpt outputs/ckpt/ft_bert_listwise_neg3_ep4   # BM25 + fine-tuned BERT
+python src/hybrid.py --data_dir data --ckpt outputs/ckpt/ft_bert_listwise_neg3_ep8   # BM25 + fine-tuned BERT
 python src/rerank.py --data_dir data --epochs 2 --eval_every_epoch                   # BERT cross-encoder on the top-30
 ```
 

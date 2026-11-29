@@ -9,12 +9,13 @@
 MODEL = "bert-base-uncased"       # BookCorpus + English Wikipedia, MLM + NSP only (model card)
 TAG = "bert"                      # goes into every output name: dense_bert_*, ft_bert_*, hybrid_bert, rerank_bert
 RUN_DENSE = True                  # zero-shot dense baseline, mean + concat (~5 min each)
-FT_EPOCHS = 4
-EVAL_EVERY_EPOCH = True           # val R@10 after each epoch (~2-3 min extra per epoch)
-FT_MAIN = True                    # listwise + 3 BM25 hard negatives (~45 min) -> used by hybrid / rerank
+FT_EPOCHS = 8                     # upper limit; plain BERT starts with no retrieval skill, so more than e5's 4
+PATIENCE = 2                      # early stopping: stop after 2 epochs without val R@10 gain, keep the best epoch
+EVAL_EVERY_EPOCH = True           # val R@10 after each epoch (~2-3 min extra per epoch; forced on by PATIENCE)
+FT_MAIN = True                    # listwise + 3 BM25 hard negatives (<= ~100 min) -> used by hybrid / rerank
 RUN_HYBRID = True                 # BM25 + the FT_MAIN model -> outputs/cands/hybrid_bert_*.npz (~5 min)
 RUN_RERANK = True                 # BERT cross-encoder over the hybrid top-30, 2 epochs (~2 h)
-FT_ABLATIONS = ["pairwise", "pointwise", "inbatch"]   # run last, ~45 min each; [] to skip
+FT_ABLATIONS = ["pairwise", "pointwise", "inbatch"]   # run last, <= ~100 / 100 / 60 min; [] to skip
 STUDENT_ID = "2021190616"
 AUTO_DOWNLOAD = True              # let the browser download the zip at the end
 AUTO_STOP = True                  # stop this notebook at the end (results stay in SageMaker/)
@@ -103,7 +104,8 @@ if RUN_DENSE:
     for mode in ("mean", "concat"):
         name = f"dense_{TAG}_{mode}"
         jobs.append((name, f"{py}/dense.py {common} --model {MODEL} --name {name} --query_mode {mode}"))
-ft = f"{py}/finetune.py {common} --model {MODEL} --epochs {FT_EPOCHS} --neg_source bm25" +      (" --eval_every_epoch" if EVAL_EVERY_EPOCH else "")
+ft = (f"{py}/finetune.py {common} --model {MODEL} --epochs {FT_EPOCHS} --neg_source bm25 --patience {PATIENCE}"
+      + (" --eval_every_epoch" if EVAL_EVERY_EPOCH else ""))
 main_name = f"ft_{TAG}_listwise_neg3_ep{FT_EPOCHS}"
 if FT_MAIN:
     jobs.append((main_name, f"{ft} --loss listwise --n_neg 3 --name {main_name}"))
@@ -122,7 +124,7 @@ scripts = {cmd.split()[1] for _, cmd in jobs}
 old = [s for s in scripts if not (REPO / s).exists()]
 if old:
     raise SystemExit(f"{old} not found -> rerun and paste the GitHub token so the code gets updated")
-if "--neg_source" not in (REPO / "src/finetune.py").read_text():
+if "--patience" not in (REPO / "src/finetune.py").read_text():
     raise SystemExit("src/finetune.py is the old version -> rerun and paste the GitHub token")
 if RUN_HYBRID and not FT_MAIN and not (REPO / "outputs" / "ckpt" / main_name).exists():
     raise SystemExit(f"outputs/ckpt/{main_name} missing -> set FT_MAIN = True")
