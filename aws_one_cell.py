@@ -31,6 +31,7 @@ DATA = ROOT / "data"
 URL = "github.com/retnivv/20262R0136DATA30400.git"
 os.environ["HF_HOME"] = str(ROOT / "hf")          # keep model downloads after stop
 os.environ["GIT_TERMINAL_PROMPT"] = "0"           # fail instead of hanging on a password prompt
+os.environ["PYTHONUNBUFFERED"] = "1"              # child scripts print every line right away
 
 
 def sh(cmd, log=None, show=True):
@@ -38,7 +39,7 @@ def sh(cmd, log=None, show=True):
     t0 = time.time()
     p = subprocess.Popen(cmd, shell=True, cwd=REPO if REPO.exists() else ROOT,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    f = open(log, "w") if log else None
+    f = open(log, "w", buffering=1) if log else None   # line-buffered: `tail` shows progress live
     try:
         for line in p.stdout:
             if f:
