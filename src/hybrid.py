@@ -1,4 +1,4 @@
-"""Hybrid retrieval: BM25 + fine-tuned e5, fused with per-query z-scores.
+"""Hybrid retrieval: BM25 + a fine-tuned bi-encoder (finetune.py), fused with per-query z-scores.
 
 score = alpha * z(bm25) + (1 - alpha) * z(dense), alpha picked on the val split.
 Besides the usual submission, it saves the top-N candidates (with both scores) for every
@@ -44,7 +44,7 @@ def main(args):
     cfg = SimpleNamespace(model=args.ckpt, query_mode="concat", q_max_len=384, r_max_len=128,
                           p_max_len=256, eval_bs=args.eval_bs)
     ret = Retriever(cfg, device)
-    ret.qp, ret.pp = "query: ", "passage: "  # the checkpoint folder name has no "e5" in it
+    ret.qp, ret.pp = ("query: ", "passage: ") if args.prefix == "e5" else ("", "")
     t0 = time.time()
     item_emb = ret.encode_items(catalog)
     print(f"items encoded with {args.ckpt} ({time.time() - t0:.0f}s)")
@@ -111,9 +111,11 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--data_dir", default="data")
     p.add_argument("--out_dir", default="outputs")
-    p.add_argument("--name", default="hybrid")
+    p.add_argument("--name", default="hybrid_bert")
     p.add_argument("--student_id", default="2021190616")
-    p.add_argument("--ckpt", default="outputs/ckpt/ft_listwise_neg3_ep4", help="fine-tuned e5 folder")
+    p.add_argument("--ckpt", default="outputs/ckpt/ft_bert_listwise_neg3_ep4", help="fine-tuned bi-encoder folder")
+    p.add_argument("--prefix", choices=["none", "e5"], default="none",
+                   help="e5 only: the query:/passage: prefixes used in fine-tuning")
     p.add_argument("--k1", type=float, default=3.0)
     p.add_argument("--b", type=float, default=1.0)
     p.add_argument("--alphas", type=float, nargs="+",

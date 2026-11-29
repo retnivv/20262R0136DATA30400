@@ -4,18 +4,17 @@
 # At the end the results zip is downloaded by the browser and the notebook stops itself.
 # Keep the browser tab open until then, and check "Stopped" in the console afterwards.
 
-RUN_DENSE = False                 # e5 zero-shot, mean + concat (done 11-27)
-FT_LOSSES = []                    # listwise / pairwise / pointwise, 4 epochs: done 11-27
-FT_INBATCH_ONLY = False           # ablation: listwise without hard negatives (done 11-27)
-FT_EPOCHS = 4                     # 2-epoch runs (11-27) keep their own files; these get an _ep4 suffix
+# 11-29: e5-base-v2 is not allowed (TA: training data undocumented); MS MARCO-trained models are
+# on hold until the TA answers. Everything below starts from plain BERT.
+MODEL = "bert-base-uncased"       # BookCorpus + English Wikipedia, MLM + NSP only (model card)
+TAG = "bert"                      # goes into every output name: dense_bert_*, ft_bert_*, hybrid_bert, rerank_bert
+RUN_DENSE = True                  # zero-shot dense baseline, mean + concat (~5 min each)
+FT_EPOCHS = 4
 EVAL_EVERY_EPOCH = True           # val R@10 after each epoch (~2-3 min extra per epoch)
-RUN_HYBRID = False                # BM25 + fine-tuned e5 -> outputs/cands/ (done 11-28, files kept on disk)
-HYBRID_CKPT = "outputs/ckpt/ft_listwise_neg3_ep4"
-CE_MODEL = "cross-encoder/ms-marco-MiniLM-L6-v2"   # reranker trained on MS MARCO only (model card)
-RERANK_RUNS = [                   # (name, extra args) for src/rerank.py over the hybrid top-30
-    ("rerank_minilm_zs", f"--init {CE_MODEL} --zero_shot"),                              # as downloaded
-    ("rerank_minilm_ft", f"--init {CE_MODEL} --epochs 2 --eval_every_epoch --qbs 8"),     # + our train set
-]   # e5 + new [CLS] head (rerank_ce, 11-28) did not learn; not rerun
+FT_MAIN = True                    # listwise + 3 BM25 hard negatives (~45 min) -> used by hybrid / rerank
+RUN_HYBRID = True                 # BM25 + the FT_MAIN model -> outputs/cands/hybrid_bert_*.npz (~5 min)
+RUN_RERANK = True                 # BERT cross-encoder over the hybrid top-30, 2 epochs (~2 h)
+FT_ABLATIONS = ["pairwise", "pointwise", "inbatch"]   # run last, ~45 min each; [] to skip
 STUDENT_ID = "2021190616"
 AUTO_DOWNLOAD = True              # let the browser download the zip at the end
 AUTO_STOP = True                  # stop this notebook at the end (results stay in SageMaker/)
@@ -101,28 +100,36 @@ py = f"{sys.executable} src"
 common = f"--data_dir {DATA} --student_id {STUDENT_ID}"
 jobs = []
 if RUN_DENSE:
-    jobs += [("dense_e5_mean", f"{py}/dense.py {common} --name dense_e5_mean --query_mode mean"),
-             ("dense_e5_concat", f"{py}/dense.py {common} --name dense_e5_concat --query_mode concat")]
-ft = f"{py}/finetune.py {common} --epochs {FT_EPOCHS}" + (" --eval_every_epoch" if EVAL_EVERY_EPOCH else "")
-runs = [(loss, 3) for loss in FT_LOSSES] + ([("listwise", 0)] if FT_INBATCH_ONLY else [])
-for loss, n_neg in runs:
-    name = f"ft_{loss}_neg{n_neg}" + ("" if FT_EPOCHS == 2 else f"_ep{FT_EPOCHS}")
-    jobs.append((name, f"{ft} --loss {loss} --n_neg {n_neg} --name {name}"))
+    for mode in ("mean", "concat"):
+        name = f"dense_{TAG}_{mode}"
+        jobs.append((name, f"{py}/dense.py {common} --model {MODEL} --name {name} --query_mode {mode}"))
+ft = f"{py}/finetune.py {common} --model {MODEL} --epochs {FT_EPOCHS} --neg_source bm25" +      (" --eval_every_epoch" if EVAL_EVERY_EPOCH else "")
+main_name = f"ft_{TAG}_listwise_neg3_ep{FT_EPOCHS}"
+if FT_MAIN:
+    jobs.append((main_name, f"{ft} --loss listwise --n_neg 3 --name {main_name}"))
 if RUN_HYBRID:
-    jobs.append(("hybrid", f"{py}/hybrid.py {common} --ckpt {HYBRID_CKPT}"))
-for name, extra in RERANK_RUNS:
-    jobs.append((name, f"{py}/rerank.py {common} --name {name} {extra}"))
+    jobs.append((f"hybrid_{TAG}", f"{py}/hybrid.py {common} --ckpt outputs/ckpt/{main_name} --name hybrid_{TAG}"))
+if RUN_RERANK:
+    jobs.append((f"rerank_{TAG}", f"{py}/rerank.py {common} --init {MODEL} --cands hybrid_{TAG} "
+                                  f"--name rerank_{TAG} --epochs 2 --eval_every_epoch"))
+for abl in FT_ABLATIONS:
+    loss, n_neg = ("listwise", 0) if abl == "inbatch" else (abl, 3)
+    name = f"ft_{TAG}_{loss}_neg{n_neg}_ep{FT_EPOCHS}"
+    jobs.append((name, f"{ft} --loss {loss} --n_neg {n_neg} --name {name}"))
 
-# stop here (not 2 hours later) if the code on this machine is too old for these jobs
+# stop here (not 2 hours later) if the code on this machine is too old or an input is missing
 scripts = {cmd.split()[1] for _, cmd in jobs}
 old = [s for s in scripts if not (REPO / s).exists()]
 if old:
     raise SystemExit(f"{old} not found -> rerun and paste the GitHub token so the code gets updated")
-if RERANK_RUNS and "--zero_shot" not in (REPO / "src/rerank.py").read_text():
-    raise SystemExit("src/rerank.py is the old version -> rerun and paste the GitHub token")
-cands = [REPO / "outputs" / "cands" / f"hybrid_{s}.npz" for s in ("train", "val", "test")]
-if RERANK_RUNS and not RUN_HYBRID and not all(c.exists() for c in cands):
-    raise SystemExit("hybrid candidates missing -> set RUN_HYBRID = True")
+if "--neg_source" not in (REPO / "src/finetune.py").read_text():
+    raise SystemExit("src/finetune.py is the old version -> rerun and paste the GitHub token")
+if RUN_HYBRID and not FT_MAIN and not (REPO / "outputs" / "ckpt" / main_name).exists():
+    raise SystemExit(f"outputs/ckpt/{main_name} missing -> set FT_MAIN = True")
+cands = [REPO / "outputs" / "cands" / f"hybrid_{TAG}_{s}.npz" for s in ("train", "val", "test")]
+if RUN_RERANK and not RUN_HYBRID and not all(c.exists() for c in cands):
+    raise SystemExit(f"hybrid_{TAG} candidates missing -> set RUN_HYBRID = True")
+print("jobs:", ", ".join(n for n, _ in jobs))
 
 for name, cmd in jobs:
     try:
@@ -140,7 +147,7 @@ for log in sorted(glob.glob(str(REPO / "outputs" / "logs" / "*.log"))):
 zip_path = ROOT / f"results_{time.strftime('%m%d_%H%M')}.zip"
 with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
     for pattern in ["outputs/submissions/*.csv", "outputs/*_top10.json", "outputs/logs/*",
-                    "outputs/cands/*.npz"]:
+                    f"outputs/cands/*{TAG}*.npz"]:
         for f in glob.glob(str(REPO / pattern)):
             z.write(f, Path(f).relative_to(REPO))
 print(f"\nsaved {zip_path} ({zip_path.stat().st_size / 1e6:.1f} MB)")

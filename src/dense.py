@@ -9,7 +9,8 @@ from sentence_transformers import SentenceTransformer
 from utils import (item_text, load_data, recall_at_k, save_predictions, set_seed,
                    topk_from_scores, train_val_split, write_submission)
 
-# e5 expects these prefixes (see the intfloat/e5-base-v2 model card).
+# e5 expects these prefixes (e5 model cards). Note: e5-base-v2 is not allowed in this
+# project (TA, 2026-11-13: training data not documented); bert-base-uncased is the default.
 # set to "" in main() for models that weren't trained with them (e.g. plain BERT)
 Q_PREFIX, P_PREFIX = "query: ", "passage: "
 
@@ -91,9 +92,9 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--data_dir", default="data")
     p.add_argument("--out_dir", default="outputs")
-    p.add_argument("--name", default="dense_e5")
+    p.add_argument("--name", default="dense_bert")
     p.add_argument("--student_id", default="2021190616")
-    p.add_argument("--model", default="intfloat/e5-base-v2")
+    p.add_argument("--model", default="bert-base-uncased")
     p.add_argument("--query_mode", choices=["mean", "concat"], default="mean")
     p.add_argument("--max_len", type=int, default=256)
     p.add_argument("--bs", type=int, default=128)

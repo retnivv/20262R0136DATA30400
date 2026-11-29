@@ -6,8 +6,9 @@ group of 1 gold + (group-1) negatives sampled from its hybrid candidates, softma
 group. At test time only the top `depth` hybrid candidates are rescored, and the final score
 can mix in the hybrid score: z(ce) + w * z(hybrid), w picked on val.
 
---init can be a plain encoder (e5: a new linear head on [CLS] is trained from scratch) or a
-ready-made reranker such as cross-encoder/ms-marco-MiniLM-L6-v2 (its trained head is kept).
+--init can be a plain encoder (a new linear head is trained on BERT's pooled [CLS] output, which
+BERT's next-sentence objective already trained on sentence pairs) or a ready-made reranker
+checkpoint (its trained head is kept). MS MARCO rerankers are on hold until the TA confirms them.
 --zero_shot skips training and scores val/test with the model as downloaded.
 """
 import argparse
@@ -36,12 +37,17 @@ class CrossEncoder(torch.nn.Module):
             self.ce = AutoModelForSequenceClassification.from_pretrained(name, num_labels=1)
         else:
             self.bert = AutoModel.from_pretrained(name)
+            self.use_pooler = "e5" not in name and getattr(self.bert, "pooler", None) is not None
             self.head = torch.nn.Linear(self.bert.config.hidden_size, 1)
 
     def forward(self, batch):
         if self.has_head:
             return self.ce(**batch).logits[:, 0]
-        return self.head(self.bert(**batch).last_hidden_state[:, 0]).squeeze(-1)
+        out = self.bert(**batch)
+        # BERT's pooler (dense + tanh on [CLS]) was trained with next-sentence prediction;
+        # e5 never trained it, so fall back to the raw [CLS] state there
+        h = out.pooler_output if self.use_pooler else out.last_hidden_state[:, 0]
+        return self.head(h).squeeze(-1)
 
 
 def zscore(x):
@@ -69,7 +75,8 @@ def main(args):
 
     tok = AutoTokenizer.from_pretrained(args.init)
     model = CrossEncoder(args.init).to(device)
-    print(f"{args.init}: " + ("pretrained reranker head" if model.has_head else "new linear head on [CLS]"))
+    print(f"{args.init}: " + ("pretrained reranker head" if model.has_head else
+                             "new linear head on " + ("pooled [CLS]" if model.use_pooler else "[CLS]")))
     if args.zero_shot:
         args.epochs = 0
 
@@ -197,10 +204,10 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--data_dir", default="data")
     p.add_argument("--out_dir", default="outputs")
-    p.add_argument("--name", default="rerank_ce")
+    p.add_argument("--name", default="rerank_bert")
     p.add_argument("--student_id", default="2021190616")
-    p.add_argument("--cands", default="hybrid", help="prefix of outputs/cands/<prefix>_{train,val,test}.npz")
-    p.add_argument("--init", default="intfloat/e5-base-v2")
+    p.add_argument("--cands", default="hybrid_bert", help="prefix of outputs/cands/<prefix>_{train,val,test}.npz")
+    p.add_argument("--init", default="bert-base-uncased")
     p.add_argument("--max_len", type=int, default=512)
     p.add_argument("--depth", type=int, default=30, help="rerank this many hybrid candidates")
     p.add_argument("--neg_depth", type=int, default=30, help="sample training negatives from this many")

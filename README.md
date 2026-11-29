@@ -32,7 +32,7 @@ Or step by step:
 ```bash
 python src/eda.py --data_dir data                       # stats -> outputs/eda_stats.json, plots -> figures/
 python src/bm25.py --data_dir data --query_mode log --k1 3.0 --b 1.0
-python src/dense.py --data_dir data --query_mode mean   # GPU recommended
+python src/dense.py --data_dir data --query_mode mean   # zero-shot bert-base-uncased, GPU recommended
 ```
 
 Each retrieval script prints Recall@1/@10 on a fixed 2,000-query validation split taken from `train_gold.json` (seed 42), then writes
@@ -48,7 +48,7 @@ bash run_finetune.sh data               # all losses + ablation (GPU)
 python src/finetune.py --data_dir data --loss listwise   # single run
 ```
 
-`src/finetune.py` fine-tunes `intfloat/e5-base-v2` on the train pairs (val split excluded). Batches hold each query's gold item, the other queries' gold items (in-batch negatives) and `--n_neg` hard negatives sampled from the top-30 wrong items of the untrained model. `--loss` picks the objective:
+`src/finetune.py` fine-tunes `bert-base-uncased` on the train pairs (val split excluded). Batches hold each query's gold item, the other queries' gold items (in-batch negatives) and `--n_neg` hard negatives sampled from the top-30 wrong items of BM25 (`--neg_source bm25`, default; plain BERT cannot search before training, so its own top items would be close to random). `--loss` picks the objective:
 
 | loss | objective |
 |---|---|
@@ -61,11 +61,11 @@ Checkpoints go to `outputs/ckpt/<name>/` (overwritten every epoch), mined negati
 ### Hybrid retrieval and cross-encoder reranking
 
 ```bash
-python src/hybrid.py --data_dir data --ckpt outputs/ckpt/ft_listwise_neg3_ep4   # BM25 + fine-tuned e5
-python src/rerank.py --data_dir data                                            # cross-encoder on the top-30
+python src/hybrid.py --data_dir data --ckpt outputs/ckpt/ft_bert_listwise_neg3_ep4   # BM25 + fine-tuned BERT
+python src/rerank.py --data_dir data --epochs 2 --eval_every_epoch                   # BERT cross-encoder on the top-30
 ```
 
-`hybrid.py` mixes per-query z-scores of BM25 and the fine-tuned e5 (`alpha` picked on val) and saves the top-100 candidates of every train / val / test query to `outputs/cands/`. `rerank.py` trains a cross-encoder (e5-base-v2 + linear head on [CLS], listwise loss over 1 gold + 7 hybrid negatives) and rescores the top-30 candidates; the final score is `z(ce) + w * z(hybrid)` with `w` picked on val.
+`hybrid.py` mixes per-query z-scores of BM25 and the fine-tuned BERT (`alpha` picked on val) and saves the top-100 candidates of every train / val / test query to `outputs/cands/`. `rerank.py` trains a cross-encoder (bert-base-uncased + linear head on the pooled [CLS] output, listwise loss over 1 gold + 7 hybrid negatives) and rescores the top-30 candidates; the final score is `z(ce) + w * z(hybrid)` with `w` picked on val.
 
 `--init` also accepts a ready-made reranker; its trained relevance head is kept instead of a new one:
 
@@ -90,9 +90,15 @@ pip install -r requirements.txt
 | `src/utils.py` | data loading, seeds, val split, Recall@k, submission writer |
 | `src/eda.py` | dataset statistics and plots |
 | `src/bm25.py` | sparse BM25 over title + store + features + description |
-| `src/dense.py` | bi-encoder retrieval with `intfloat/e5-base-v2` |
-| `src/finetune.py` | fine-tuning e5 with pointwise / pairwise / listwise ranking losses |
+| `src/dense.py` | zero-shot bi-encoder retrieval (default `bert-base-uncased`) |
+| `src/finetune.py` | fine-tuning BERT with pointwise / pairwise / listwise ranking losses |
+| `src/hybrid.py` | BM25 + fine-tuned BERT fusion, candidate export |
+| `src/rerank.py` | cross-encoder reranking of the hybrid candidates |
 | `docs/eda.md` | EDA findings |
 | `experiments.md` | all runs with validation / Kaggle scores |
 
 Seeds are fixed to 42 for Python, NumPy and PyTorch.
+
+## Pretrained models
+
+Only checkpoints whose training data is documented and contains no Amazon data used for retrieval / QA training are allowed (course rule + TA answers). The pipeline starts from `bert-base-uncased` (BookCorpus + English Wikipedia, MLM + NSP; see its model card). `intfloat/e5-base-v2` was used in early experiments but is not allowed (training data undocumented), so none of those runs is part of the final solution.

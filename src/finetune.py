@@ -1,11 +1,12 @@
-"""Fine-tune a bi-encoder (default e5-base-v2) on the train (reviews, item) pairs.
+"""Fine-tune a bi-encoder (default bert-base-uncased) on the train (reviews, item) pairs.
 
 Three ranking losses share the same batches so they can be compared directly:
   pointwise : each (query, item) score is a binary classification (BCE)
   pairwise  : gold item must beat every negative by a margin (hinge)
   listwise  : softmax over gold + all negatives, pick the gold one (InfoNCE)
-Negatives = other gold items in the batch + `n_neg` hard negatives mined with the
-untrained model (top ranked wrong items).
+Negatives = other gold items in the batch + `n_neg` hard negatives: top ranked wrong items
+of BM25 (--neg_source bm25, default) or of the untrained model itself (--neg_source model).
+Plain BERT cannot search before training, so its own top items are close to random.
 """
 import argparse
 import contextlib
@@ -19,7 +20,8 @@ import torch
 import torch.nn.functional as F
 from transformers import AutoModel, AutoTokenizer, get_linear_schedule_with_warmup
 
-from utils import (SEED, item_text, load_data, recall_at_k, save_predictions, set_seed,
+from bm25 import BM25
+from utils import (SEED, item_text, load_data, query_text, recall_at_k, save_predictions, set_seed,
                    topk_from_scores, train_val_split, write_submission)
 
 
@@ -102,14 +104,26 @@ def search(q_emb, item_emb, k, batch=2048):
                       for s in range(0, len(q_emb), batch)])
 
 
-def mine_hard_negatives(ret, train, catalog, gold_idx, pool, cache):
+def bm25_top(train, catalog, k, batch=1000):
+    # same BM25 setting as the tuned baseline (k1=3, b=1, log query weights)
+    bm = BM25(3.0, 1.0).fit([item_text(it) for it in catalog])
+    qm = bm.query_matrix([query_text(q) for q in train], "log")
+    return np.vstack([topk_from_scores((qm[s:s + batch] @ bm.W).toarray(), k)
+                      for s in range(0, len(train), batch)])
+
+
+def mine_hard_negatives(ret, train, catalog, gold_idx, pool, cache, source):
     if cache and cache.exists():
         print(f"hard negatives from {cache}")
         return np.load(cache)
     t0 = time.time()
-    top = search(ret.encode_queries(train), ret.encode_items(catalog), pool + 1)
+    if source == "bm25":
+        top = bm25_top(train, catalog, pool + 1)
+    else:
+        top = search(ret.encode_queries(train), ret.encode_items(catalog), pool + 1)
     negs = np.array([[c for c in row if c != g][:pool] for row, g in zip(top, gold_idx)])
-    print(f"mined hard negatives ({time.time() - t0:.0f}s)")
+    hit = float((top == gold_idx[:, None]).any(axis=1).mean())
+    print(f"mined hard negatives with {source} ({time.time() - t0:.0f}s), gold in top-{pool + 1}: {hit:.3f}")
     if cache:
         cache.parent.mkdir(parents=True, exist_ok=True)
         np.save(cache, negs)
@@ -167,9 +181,9 @@ def main(args):
 
     negs = None
     if args.n_neg > 0:
-        cache = None if args.limit else \
-            out / "cache" / f"hardneg_{args.model.replace('/', '_')}_{args.query_mode}.npy"
-        negs = mine_hard_negatives(ret, train, catalog, gold_idx, args.neg_pool, cache)
+        tag = "bm25_k3_b1" if args.neg_source == "bm25" else f"{args.model.replace('/', '_')}_{args.query_mode}"
+        cache = None if args.limit else out / "cache" / f"hardneg_{tag}_pool{args.neg_pool}.npy"
+        negs = mine_hard_negatives(ret, train, catalog, gold_idx, args.neg_pool, cache, args.neg_source)
 
     bias = torch.nn.Parameter(torch.zeros((), device=device))  # only used by pointwise
     params = list(ret.model.parameters())
@@ -204,7 +218,7 @@ def main(args):
                 d = ret.embed_items([catalog[i] for i in doc_idx.tolist()])
                 scores = (q @ d.T).float()
                 if args.loss == "pointwise" and ep == 0 and step == 0:
-                    # e5 cosine sims sit around 0.7-0.9 for everything, so without a shift
+                    # cosine sims of e5 / BERT sit high (0.7-0.9) for everything, so without a shift
                     # every pair starts as a confident "positive"
                     with torch.no_grad():
                         bias.fill_(-scores.mean().item() / args.tau)
@@ -251,13 +265,15 @@ if __name__ == "__main__":
     p.add_argument("--out_dir", default="outputs")
     p.add_argument("--name", default=None)
     p.add_argument("--student_id", default="2021190616")
-    p.add_argument("--model", default="intfloat/e5-base-v2")
+    p.add_argument("--model", default="bert-base-uncased")
     p.add_argument("--loss", choices=["pointwise", "pairwise", "listwise"], default="listwise")
     p.add_argument("--query_mode", choices=["mean", "concat"], default="concat")
     p.add_argument("--q_max_len", type=int, default=384, help="concat mode: 5 reviews in one text")
     p.add_argument("--r_max_len", type=int, default=128, help="mean mode: per review")
     p.add_argument("--p_max_len", type=int, default=256, help="item text")
     p.add_argument("--n_neg", type=int, default=3, help="hard negatives per query (0 = in-batch only)")
+    p.add_argument("--neg_source", choices=["bm25", "model"], default="bm25",
+                   help="where hard negatives come from")
     p.add_argument("--neg_pool", type=int, default=30, help="sample hard negatives from this many top wrong items")
     p.add_argument("--tau", type=float, default=0.05)
     p.add_argument("--margin", type=float, default=0.1)
