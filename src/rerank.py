@@ -5,6 +5,10 @@ and a linear head on [CLS] gives the score. Training is listwise: for each train
 group of 1 gold + (group-1) negatives sampled from its hybrid candidates, softmax over the
 group. At test time only the top `depth` hybrid candidates are rescored, and the final score
 can mix in the hybrid score: z(ce) + w * z(hybrid), w picked on val.
+
+--init can be a plain encoder (e5: a new linear head on [CLS] is trained from scratch) or a
+ready-made reranker such as cross-encoder/ms-marco-MiniLM-L6-v2 (its trained head is kept).
+--zero_shot skips training and scores val/test with the model as downloaded.
 """
 import argparse
 import contextlib
@@ -15,7 +19,8 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
-from transformers import AutoModel, AutoTokenizer, get_linear_schedule_with_warmup
+from transformers import (AutoConfig, AutoModel, AutoModelForSequenceClassification, AutoTokenizer,
+                          get_linear_schedule_with_warmup)
 
 from utils import (SEED, item_text, load_data, query_text, save_predictions, set_seed,
                    smoke_subset, train_val_split, write_submission)
@@ -24,10 +29,18 @@ from utils import (SEED, item_text, load_data, query_text, save_predictions, set
 class CrossEncoder(torch.nn.Module):
     def __init__(self, name):
         super().__init__()
-        self.bert = AutoModel.from_pretrained(name)
-        self.head = torch.nn.Linear(self.bert.config.hidden_size, 1)
+        archs = AutoConfig.from_pretrained(name).architectures or []
+        # a reranker checkpoint already has a trained relevance head; keep it
+        self.has_head = any(a.endswith("ForSequenceClassification") for a in archs)
+        if self.has_head:
+            self.ce = AutoModelForSequenceClassification.from_pretrained(name, num_labels=1)
+        else:
+            self.bert = AutoModel.from_pretrained(name)
+            self.head = torch.nn.Linear(self.bert.config.hidden_size, 1)
 
     def forward(self, batch):
+        if self.has_head:
+            return self.ce(**batch).logits[:, 0]
         return self.head(self.bert(**batch).last_hidden_state[:, 0]).squeeze(-1)
 
 
@@ -56,6 +69,9 @@ def main(args):
 
     tok = AutoTokenizer.from_pretrained(args.init)
     model = CrossEncoder(args.init).to(device)
+    print(f"{args.init}: " + ("pretrained reranker head" if model.has_head else "new linear head on [CLS]"))
+    if args.zero_shot:
+        args.epochs = 0
 
     def tokenize(qs, its):
         b = tok(qs, its, max_length=args.max_len, truncation="longest_first", padding=True,
@@ -95,17 +111,18 @@ def main(args):
     def recall(top, k):
         return float((top[:, :k] == gold_val[:, None]).any(axis=1).mean())
 
-    # ---- train
-    tr_c = load_cands("train", train)
-    tr_idx = tr_c["idx"][:, :args.neg_depth]
-    gold = np.array([pos_of[q["item_id"]] for q in train])
-    qtext = [query_text(q) for q in train]
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
-    steps = math.ceil(len(train) / args.qbs) * args.epochs
-    sched = get_linear_schedule_with_warmup(opt, int(steps * args.warmup), steps)
-    rng = np.random.default_rng(SEED)
-    print(f"cross-encoder {args.init} train={len(train):,} group={args.group} "
-          f"negatives from hybrid top-{args.neg_depth}, {steps} steps")
+    # ---- train (skipped with --zero_shot: epochs = 0, the loop below does nothing)
+    if args.epochs:
+        tr_c = load_cands("train", train)
+        tr_idx = tr_c["idx"][:, :args.neg_depth]
+        gold = np.array([pos_of[q["item_id"]] for q in train])
+        qtext = [query_text(q) for q in train]
+        opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+        steps = math.ceil(len(train) / args.qbs) * args.epochs
+        sched = get_linear_schedule_with_warmup(opt, int(steps * args.warmup), steps)
+        rng = np.random.default_rng(SEED)
+        print(f"cross-encoder {args.init} train={len(train):,} group={args.group} "
+              f"negatives from hybrid top-{args.neg_depth}, {steps} steps")
 
     for ep in range(args.epochs):
         model.train()
@@ -190,11 +207,12 @@ if __name__ == "__main__":
     p.add_argument("--group", type=int, default=8, help="1 gold + group-1 negatives per query")
     p.add_argument("--qbs", type=int, default=4, help="queries per step (pairs = qbs * group)")
     p.add_argument("--epochs", type=int, default=2)
+    p.add_argument("--zero_shot", action="store_true", help="no training, score with --init as is")
     p.add_argument("--eval_every_epoch", action="store_true")
     p.add_argument("--lr", type=float, default=2e-5)
     p.add_argument("--warmup", type=float, default=0.1)
     p.add_argument("--eval_bs", type=int, default=128)
-    p.add_argument("--weights", type=float, nargs="+", default=[0.0, 0.25, 0.5, 1.0, 2.0])
+    p.add_argument("--weights", type=float, nargs="+", default=[0.0, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0])
     p.add_argument("--log_every", type=int, default=200)
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--skip_test", action="store_true")

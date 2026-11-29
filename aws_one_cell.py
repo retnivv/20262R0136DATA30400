@@ -9,9 +9,13 @@ FT_LOSSES = []                    # listwise / pairwise / pointwise, 4 epochs: d
 FT_INBATCH_ONLY = False           # ablation: listwise without hard negatives (done 11-27)
 FT_EPOCHS = 4                     # 2-epoch runs (11-27) keep their own files; these get an _ep4 suffix
 EVAL_EVERY_EPOCH = True           # val R@10 after each epoch (~2-3 min extra per epoch)
-RUN_HYBRID = True                 # BM25 + fine-tuned e5, writes candidates for the reranker
+RUN_HYBRID = False                # BM25 + fine-tuned e5 -> outputs/cands/ (done 11-28, files kept on disk)
 HYBRID_CKPT = "outputs/ckpt/ft_listwise_neg3_ep4"
-RUN_RERANK = True                 # cross-encoder over the hybrid top-30 (needs RUN_HYBRID once)
+CE_MODEL = "cross-encoder/ms-marco-MiniLM-L6-v2"   # reranker trained on MS MARCO only (model card)
+RERANK_RUNS = [                   # (name, extra args) for src/rerank.py over the hybrid top-30
+    ("rerank_minilm_zs", f"--init {CE_MODEL} --zero_shot"),                              # as downloaded
+    ("rerank_minilm_ft", f"--init {CE_MODEL} --epochs 2 --eval_every_epoch --qbs 8"),     # + our train set
+]   # e5 + new [CLS] head (rerank_ce, 11-28) did not learn; not rerun
 STUDENT_ID = "2021190616"
 AUTO_DOWNLOAD = True              # let the browser download the zip at the end
 AUTO_STOP = True                  # stop this notebook at the end (results stay in SageMaker/)
@@ -106,14 +110,19 @@ for loss, n_neg in runs:
     jobs.append((name, f"{ft} --loss {loss} --n_neg {n_neg} --name {name}"))
 if RUN_HYBRID:
     jobs.append(("hybrid", f"{py}/hybrid.py {common} --ckpt {HYBRID_CKPT}"))
-if RUN_RERANK:
-    jobs.append(("rerank_ce", f"{py}/rerank.py {common} --epochs 2 --eval_every_epoch"))
+for name, extra in RERANK_RUNS:
+    jobs.append((name, f"{py}/rerank.py {common} --name {name} {extra}"))
 
 # stop here (not 2 hours later) if the code on this machine is too old for these jobs
 scripts = {cmd.split()[1] for _, cmd in jobs}
 old = [s for s in scripts if not (REPO / s).exists()]
 if old:
     raise SystemExit(f"{old} not found -> rerun and paste the GitHub token so the code gets updated")
+if RERANK_RUNS and "--zero_shot" not in (REPO / "src/rerank.py").read_text():
+    raise SystemExit("src/rerank.py is the old version -> rerun and paste the GitHub token")
+cands = [REPO / "outputs" / "cands" / f"hybrid_{s}.npz" for s in ("train", "val", "test")]
+if RERANK_RUNS and not RUN_HYBRID and not all(c.exists() for c in cands):
+    raise SystemExit("hybrid candidates missing -> set RUN_HYBRID = True")
 
 for name, cmd in jobs:
     try:

@@ -67,6 +67,13 @@ python src/rerank.py --data_dir data                                            
 
 `hybrid.py` mixes per-query z-scores of BM25 and the fine-tuned e5 (`alpha` picked on val) and saves the top-100 candidates of every train / val / test query to `outputs/cands/`. `rerank.py` trains a cross-encoder (e5-base-v2 + linear head on [CLS], listwise loss over 1 gold + 7 hybrid negatives) and rescores the top-30 candidates; the final score is `z(ce) + w * z(hybrid)` with `w` picked on val.
 
+`--init` also accepts a ready-made reranker; its trained relevance head is kept instead of a new one:
+
+```bash
+python src/rerank.py --data_dir data --name rerank_minilm_zs --init cross-encoder/ms-marco-MiniLM-L6-v2 --zero_shot
+python src/rerank.py --data_dir data --name rerank_minilm_ft --init cross-encoder/ms-marco-MiniLM-L6-v2 --qbs 8
+```
+
 ### On SageMaker
 
 Packages and `~/.cache` are wiped when the notebook stops, so keep the model cache inside the persistent folder:

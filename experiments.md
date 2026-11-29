@@ -76,3 +76,5 @@ Cross-encoder (failed run):
 Rule: pretrained models must not be fine-tuned on Amazon product data.
 - `intfloat/e5-base-v2`: pretraining pairs from Wikipedia, Reddit, Common Crawl, StackExchange, S2ORC, News (+SimpleWiki, GooAQ, WikiHow, Yahoo Answers); fine-tuned on NLI, MS-MARCO, NQ (E5 paper, arXiv:2212.03533, Table 9 and Sec. 4.2). Amazon datasets appear only in MTEB evaluation, not training. -> used.
 - `BAAI/bge-*`: English training list not documented on the card; the BGE data release includes Amazon-Review-Zh -> avoided.
+- `cross-encoder/ms-marco-MiniLM-L6-v2` (reranker): model card says it was trained on the MS MARCO Passage Ranking task only (`datasets: sentence-transformers/msmarco`); MS MARCO is Bing queries + web passages. Base MiniLM is a distilled general-domain BERT. -> used. Picked over L12-v2 because the card lists the same MS MARCO dev MRR@10 (39.01 vs 39.02) at twice the speed.
+- `mixedbread-ai/mxbai-rerank-*`, `jinaai/jina-reranker-v2-*`: training data not disclosed on the card -> avoided. `BAAI/bge-reranker-*`: same reason as bge above -> avoided.
