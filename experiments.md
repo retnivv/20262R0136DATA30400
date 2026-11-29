@@ -1,7 +1,7 @@
 # Experiment log
 
 Validation = 2,000 train queries held out with seed 42 (`utils.train_val_split`), searched against the full 50k catalog.
-Kaggle column = public leaderboard Recall@10 (submitted 2026-11-25 to 11-28, file `2021190616_<name>.csv`). Private scores come out after the deadline.
+Kaggle column = public leaderboard Recall@10 (submitted 2026-11-25 to 11-29, file `2021190616_<name>.csv`). Private scores come out after the deadline.
 
 | date | method | setting | val R@1 | val R@10 | Kaggle R@10 |
 |---|---|---|---|---|---|
@@ -13,10 +13,13 @@ Kaggle column = public leaderboard Recall@10 (submitted 2026-11-25 to 11-28, fil
 | 2026-11-27 | dense (e5-base-v2) | mean of 5 review embeddings, max_len 256, zero-shot | 0.1380 | 0.4305 | 0.45311 |
 | 2026-11-27 | dense (e5-base-v2) | 5 reviews concatenated, max_len 256, zero-shot | 0.1940 | 0.4755 | 0.47890 |
 | 2026-11-27 | FT e5 + LTR | listwise (InfoNCE, tau 0.05), concat query, 3 hard negs, 2 epochs | 0.3105 | 0.6290 | 0.63933 |
-| 2026-11-27 | FT e5 + LTR | listwise, 3 hard negs, 4 epochs | 0.3005 | 0.6225 | **0.65948** |
+| 2026-11-27 | FT e5 + LTR | listwise, 3 hard negs, 4 epochs | 0.3005 | 0.6225 | 0.65948 |
 | 2026-11-27 | FT e5 + LTR | pairwise (hinge, margin 0.1), 3 hard negs, 4 epochs | 0.3070 | 0.6170 | 0.63541 |
 | 2026-11-27 | FT e5 + LTR | pointwise (BCE), 3 hard negs, 4 epochs | 0.1625 | 0.4425 | 0.46218 |
 | 2026-11-27 | FT e5 + LTR | listwise, in-batch negatives only, 4 epochs | 0.2820 | 0.6020 | 0.62735 |
+| 2026-11-28 | hybrid | 0.3 z(BM25) + 0.7 z(FT listwise ep4), per-query z-scores | 0.3370 | 0.6840 | **0.70863** |
+| 2026-11-28 | hybrid + cross-encoder | e5-base-v2 + [CLS] head, 2 epochs, rerank top-30, z(ce) + 2.0 z(hybrid) | 0.3310 | 0.6870 | 0.70873 |
+| 2026-11-28 | cross-encoder only | same model, top-30 reordered by CE score alone (w=0) | 0.0500 | 0.3485 | 0.37878 |
 
 Val R@10 after each epoch (4-epoch runs, LR decays linearly to 0 over 4 epochs):
 
@@ -42,6 +45,26 @@ Val R@10 after each epoch (4-epoch runs, LR decays linearly to 0 over 4 epochs):
 - Listwise >= pairwise > in-batch-only >> pointwise. Hard negatives add ~0.02 (0.6225 vs 0.6020).
 - Pointwise is even below zero-shot e5 (0.4425 vs 0.4755): BCE pushes each score to an absolute 0/1 target instead of ranking the gold item above the others for the same query.
 - Timing on L4: ~10 min/epoch with 3 hard negs, ~5 min/epoch in-batch only; per-epoch eval ~2-3 min.
+
+## Hybrid / cross-encoder notes
+
+Hybrid alpha sweep on val (alpha = weight of BM25):
+
+| alpha | 0 (dense) | 0.1 | 0.2 | **0.3** | 0.4 | 0.5 | 0.6 | 0.8 | 1.0 (BM25) |
+|---|---|---|---|---|---|---|---|---|---|
+| R@10 | 0.6225 | 0.6650 | 0.6830 | **0.6840** | 0.6630 | 0.6365 | 0.6060 | 0.5425 | 0.4845 |
+| R@100 | 0.9180 | 0.9410 | 0.9500 | 0.9510 | 0.9470 | 0.9275 | 0.9135 | 0.8835 | 0.8415 |
+
+- BM25 and the fine-tuned dense model make different mistakes: mixing them adds +0.06 val / +0.05 Kaggle over dense alone.
+- Candidate recall of the hybrid at alpha 0.3: R@30 = 0.8315, R@50 = 0.8890, R@100 = 0.9510. This is the ceiling for any reranker of the top-30 / top-100.
+- Timing: hybrid incl. item encoding and train/val/test candidates ~5 min.
+
+Cross-encoder (failed run):
+- Train loss stayed at ~2.07 for both epochs, which is ln 8 = 2.079, the loss of a uniform guess over a group of 8. The model did not learn to tell the gold item from its hard negatives.
+- CE alone on the top-30: val R@10 0.3450 (ep 1) -> 0.3485 (ep 2). Shuffling the top-30 at random would give about 0.8315 x 10/30 = 0.277, so it is barely above chance.
+- w sweep (z(ce) + w z(hybrid)): w=0 0.3485, 0.25 0.4875, 0.5 0.5865, 1.0 0.6635, 2.0 0.6870. Val kept rising with the hybrid weight, i.e. the CE only adds noise; at w=2 the ranking is almost the hybrid's.
+- Likely causes (not yet tested): e5 is trained with mean pooling, so its [CLS] output is not a trained feature and the new head starts from nothing; lr 2e-5 for a randomly initialised head; only hard negatives from the start; 4 queries per step.
+- Cost: training 2 x ~35 min, test rerank of 596k pairs 40 min on one L4.
 
 ## Kaggle vs validation
 
