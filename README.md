@@ -67,12 +67,7 @@ python src/rerank.py --data_dir data --epochs 2 --eval_every_epoch              
 
 `hybrid.py` mixes per-query z-scores of BM25 and the fine-tuned BERT (`alpha` picked on val) and saves the top-100 candidates of every train / val / test query to `outputs/cands/`. `rerank.py` trains a cross-encoder (bert-base-uncased + linear head on the pooled [CLS] output, listwise loss over 1 gold + 7 hybrid negatives) and rescores the top-30 candidates; the final score is `z(ce) + w * z(hybrid)` with `w` picked on val.
 
-`--init` also accepts a ready-made reranker; its trained relevance head is kept instead of a new one:
-
-```bash
-python src/rerank.py --data_dir data --name rerank_minilm_zs --init cross-encoder/ms-marco-MiniLM-L6-v2 --zero_shot
-python src/rerank.py --data_dir data --name rerank_minilm_ft --init cross-encoder/ms-marco-MiniLM-L6-v2 --qbs 8
-```
+`--init` also accepts a ready-made reranker checkpoint (its trained relevance head is kept, `--zero_shot` skips training). No such checkpoint is used in the reported results: the candidates we found were trained on MS MARCO, which is on hold until the TA confirms it (see "Pretrained models").
 
 ### On SageMaker
 
