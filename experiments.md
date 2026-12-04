@@ -21,6 +21,40 @@ Kaggle column = public leaderboard Recall@10 (submitted 2026-11-25 to 11-29, fil
 | 2026-11-28 | hybrid + cross-encoder | e5-base-v2 + [CLS] head, 2 epochs, rerank top-30, z(ce) + 2.0 z(hybrid) | 0.3310 | 0.6870 | 0.70873 |
 | 2026-11-28 | cross-encoder only | same model, top-30 reordered by CE score alone (w=0) | 0.0500 | 0.3485 | 0.37878 |
 
+### bert-base-uncased runs (allowed model; AWS run 2026-11-29, `results_1129_2003.zip`)
+
+Fine-tuning: up to 8 epochs, early stopping on val R@10 with patience 2, best epoch kept. Hard negatives from BM25 (k1=3, b=1) top-30.
+
+| date | method | setting | val R@1 | val R@10 | Kaggle R@10 |
+|---|---|---|---|---|---|
+| 2026-11-29 | dense (bert-base-uncased) | mean of 5 review embeddings, zero-shot | 0.0040 | 0.0225 | |
+| 2026-11-29 | dense (bert-base-uncased) | 5 reviews concatenated, zero-shot | 0.0040 | 0.0200 | |
+| 2026-11-29 | FT BERT + LTR | listwise, 3 BM25 hard negs, best ep 3 (stopped ep 5) | 0.2115 | 0.5190 | |
+| 2026-11-29 | FT BERT + LTR | pairwise, 3 BM25 hard negs, best ep 7 (of 8) | 0.1820 | 0.4895 | |
+| 2026-11-29 | FT BERT + LTR | pointwise, 3 BM25 hard negs, best ep 3 (stopped ep 5) | 0.0975 | 0.3455 | |
+| 2026-11-29 | FT BERT + LTR | listwise, in-batch negatives only, best ep 8 (of 8) | 0.2240 | 0.5555 | |
+| 2026-11-29 | hybrid | 0.3 z(BM25) + 0.7 z(FT BERT listwise neg3) | 0.3090 | 0.6625 | |
+| 2026-11-29 | hybrid + cross-encoder | BERT CE, pooled [CLS] head, 2 epochs, top-30, z(ce) + 2.0 z(hybrid) | 0.3400 | **0.6920** | |
+| 2026-11-29 | cross-encoder only | same, w=0 | 0.3230 | 0.6475 | |
+
+Val R@10 per epoch (BERT, LR schedule over 8 epochs):
+
+| run | ep1 | ep2 | ep3 | ep4 | ep5 | ep6 | ep7 | ep8 |
+|---|---|---|---|---|---|---|---|---|
+| listwise, 3 hard negs | 0.4640 | 0.4985 | **0.5190** | 0.4905 | 0.5005 | - | - | - |
+| pairwise, 3 hard negs | 0.3850 | 0.4170 | 0.4650 | 0.4595 | 0.4660 | 0.4775 | **0.4895** | 0.4850 |
+| pointwise, 3 hard negs | 0.3040 | 0.3300 | **0.3455** | 0.3415 | 0.3425 | - | - | - |
+| listwise, in-batch only | 0.4465 | 0.5035 | 0.5220 | 0.5365 | 0.5420 | 0.5490 | 0.5465 | **0.5555** |
+
+BERT notes:
+- Zero-shot BERT is almost useless (R@10 0.02; random would be 0.0002). Plain BERT never learned that a query and a matching text should be close.
+- Unlike e5, BM25 hard negatives hurt BERT: in-batch only 0.5555 > 3 hard negs 0.5190. Train loss with hard negs kept falling (1.13 -> 0.32 by ep 5) while val peaked at ep 3. BM25 put the gold item in its top-31 for only 67% of train queries, and near-duplicate items (variants of the same product) may act as false negatives. Not yet tested.
+- In-batch only was still improving at ep 8, so more epochs may help it.
+- Pairwise train loss is ~0.001 from epoch 1: margin 0.1 on cosine scores is too easy, so most pairs give no gradient.
+- The BERT cross-encoder learns (train loss 1.49 at ep 1 -> 1.30 at ep 2, vs ln 8 = 2.08), unlike the e5 one: CE alone 0.6475 vs 0.3485. CE + hybrid (w=2) 0.6920 is the best allowed result so far and above the e5 hybrid (0.6840).
+- The hybrid and CE were built on the listwise-neg3 model; the in-batch model (0.5555) would likely give a better hybrid. Not yet tested.
+- Timing on L4: FT ~10.5 min/epoch with hard negs, ~5 min in-batch; CE 35 min/epoch + rerank of val/test.
+
 Val R@10 after each epoch (4-epoch runs, LR decays linearly to 0 over 4 epochs):
 
 | run | ep1 | ep2 | ep3 | ep4 |
