@@ -69,6 +69,15 @@ python src/rerank.py --data_dir data --epochs 2 --eval_every_epoch              
 
 `--init` also accepts a ready-made reranker checkpoint (its trained relevance head is kept, `--zero_shot` skips training). No such checkpoint is used in the reported results: the candidates we found were trained on MS MARCO, which is on hold until the TA confirms it (see "Pretrained models").
 
+### Self-training with pseudo labels
+
+```bash
+python src/pseudo_label_analysis.py --data_dir data            # precision vs coverage of confident predictions (CPU)
+python src/self_train.py --data_dir data --rounds 3 --target 0.9   # GPU, needs the two checkpoints below
+```
+
+`self_train.py` gives confident val/test queries a pseudo label (the rank-1 item, kept only when the cross-encoder alone and the hybrid alone agree on it, its margin over rank 2 reaches the smallest value with >= 90% precision on val, and no more confident query picked the same item), retrains the bi-encoder from `bert-base-uncased` on train + pseudo pairs, rebuilds the hybrid and rescores with the cross-encoder. It repeats up to `--rounds` times, re-picking the pseudo set from scratch each round, and stops when val Recall@10 stops improving. Finally the cross-encoder is retrained on train + the best round's pseudo set, comparing rerank depths 30 and 50 on val. Val queries are treated exactly like test queries, so val Recall@10 reflects the effect on test. It starts from `outputs/ckpt/ft_bert_listwise_neg0_ep8` (in-batch fine-tuning) and `outputs/ckpt/rerank_bert/model.pt` (cross-encoder), both made by `run_finetune.sh`. Every round writes `outputs/pseudo/round<r>.json`, its own Kaggle files (`<studentID>_st_r<r>_{bi,hyb,ce}.csv`) and a summary in `outputs/logs/self_train_summary.json`.
+
 ### On SageMaker
 
 Packages and `~/.cache` are wiped when the notebook stops, so keep the model cache inside the persistent folder:
@@ -89,6 +98,8 @@ pip install -r requirements.txt
 | `src/finetune.py` | fine-tuning BERT with pointwise / pairwise / listwise ranking losses |
 | `src/hybrid.py` | BM25 + fine-tuned BERT fusion, candidate export |
 | `src/rerank.py` | cross-encoder reranking of the hybrid candidates |
+| `src/pseudo_label_analysis.py` | precision / coverage of pseudo labels, calibrated on val |
+| `src/self_train.py` | self-training loop with pseudo labels on val/test reviews |
 | `docs/eda.md` | EDA findings |
 | `experiments.md` | all runs with validation / Kaggle scores |
 

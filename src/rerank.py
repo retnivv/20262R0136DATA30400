@@ -9,10 +9,14 @@ can mix in the hybrid score: z(ce) + w * z(hybrid), w picked on val.
 --init can be a plain encoder (a new linear head is trained on BERT's pooled [CLS] output, which
 BERT's next-sentence objective already trained on sentence pairs) or a ready-made reranker
 checkpoint (its trained head is kept). MS MARCO rerankers are on hold until the TA confirms them.
---zero_shot skips training and scores val/test with the model as downloaded.
+--zero_shot skips training and scores val/test with the model as downloaded (or, with --ckpt_in,
+with a cross-encoder trained earlier by this script).
+--depths 30 50 scores the top-50 once and reports val for depth 30 and 50; depth and w are picked on val.
+--pseudo adds pseudo-labelled val/test queries (self_train.py) to the training queries.
 """
 import argparse
 import contextlib
+import json
 import math
 import time
 from pathlib import Path
@@ -23,7 +27,7 @@ import torch.nn.functional as F
 from transformers import (AutoConfig, AutoModel, AutoModelForSequenceClassification, AutoTokenizer,
                           get_linear_schedule_with_warmup)
 
-from utils import (SEED, item_text, load_data, query_text, save_predictions, set_seed,
+from utils import (SEED, item_text, load_data, load_pseudo, query_text, save_predictions, set_seed,
                    smoke_subset, train_val_split, write_submission)
 
 
@@ -73,12 +77,18 @@ def main(args):
         assert c["qids"].tolist() == [q["query_id"] for q in queries], f"{split}: candidate order mismatch"
         return c
 
+    va_c = load_cands("val", val)
+
     tok = AutoTokenizer.from_pretrained(args.init)
     model = CrossEncoder(args.init).to(device)
+    if args.ckpt_in:
+        model.load_state_dict(torch.load(args.ckpt_in, map_location=device))
+        print(f"loaded cross-encoder weights from {args.ckpt_in}")
     print(f"{args.init}: " + ("pretrained reranker head" if model.has_head else
                              "new linear head on " + ("pooled [CLS]" if model.use_pooler else "[CLS]")))
     if args.zero_shot:
         args.epochs = 0
+    args.depth = max(args.depths)
 
     def tokenize(qs, its):
         b = tok(qs, its, max_length=args.max_len, truncation="longest_first", padding=True,
@@ -108,11 +118,11 @@ def main(args):
         hyb = (a * cands["bm25"][:, :args.depth] + (1 - a) * cands["dense"][:, :args.depth]).astype(np.float32)
         return idx, ce, hyb
 
-    def ranked(idx, ce, hyb, w):
-        s = zscore(ce) + w * zscore(hyb)
-        return np.take_along_axis(idx, np.argsort(-s, axis=1), axis=1)
+    def ranked(idx, ce, hyb, w, d=None):
+        d = d or idx.shape[1]  # rerank only the top-d hybrid candidates
+        s = zscore(ce[:, :d]) + w * zscore(hyb[:, :d])
+        return np.take_along_axis(idx[:, :d], np.argsort(-s, axis=1), axis=1)
 
-    va_c = load_cands("val", val)
     gold_val = np.array([pos_of[q["item_id"]] for q in val])
 
     def recall(top, k):
@@ -122,6 +132,16 @@ def main(args):
     if args.epochs:
         tr_c = load_cands("train", train)
         tr_idx = tr_c["idx"][:, :args.neg_depth]
+        if args.pseudo:
+            # pseudo-labelled val/test queries: negatives come from their own hybrid candidates
+            extra = load_pseudo(args.pseudo, val, test)
+            te_rows = load_cands("test", test)["idx"]
+            rows = {q["query_id"]: va_c["idx"][i, :args.neg_depth] for i, q in enumerate(val)}
+            rows.update({q["query_id"]: te_rows[i, :args.neg_depth] for i, q in enumerate(test)})
+            if extra:
+                tr_idx = np.vstack([tr_idx] + [rows[q["query_id"]][None] for q in extra])
+            train = train + extra
+            print(f"pseudo labels: +{len(extra):,} training queries from {args.pseudo}")
         gold = np.array([pos_of[q["item_id"]] for q in train])
         qtext = [query_text(q) for q in train]
         opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
@@ -164,25 +184,36 @@ def main(args):
             tok.save_pretrained(ckpt)
         if args.eval_every_epoch and ep < args.epochs - 1:
             idx, ce, hyb = rerank(val, va_c)
-            print(f"[val] ep {ep + 1} {args.name}  ce only R@10={recall(ranked(idx, ce, hyb, 0.0), 10):.4f}  "
-                  f"ce+hybrid(w=1) R@10={recall(ranked(idx, ce, hyb, 1.0), 10):.4f}", flush=True)
+            d0 = min(args.depths)
+            print(f"[val] ep {ep + 1} {args.name}  depth {d0}  "
+                  f"ce only R@10={recall(ranked(idx, ce, hyb, 0.0, d0), 10):.4f}  "
+                  f"ce+hybrid(w=1) R@10={recall(ranked(idx, ce, hyb, 1.0, d0), 10):.4f}", flush=True)
 
     # ---- val: CE alone vs CE + hybrid
     t0 = time.time()
     idx, ce, hyb = rerank(val, va_c)
     print(f"val reranked ({time.time() - t0:.0f}s)")
-    print(f"[val] hybrid top-{args.depth} (before rerank)  R@1={recall(idx, 1):.4f}  "
-          f"R@10={recall(idx, 10):.4f}  R@{args.depth}={recall(idx, args.depth):.4f}")
+    print(f"[val] hybrid (before rerank)  R@1={recall(idx, 1):.4f}  R@10={recall(idx, 10):.4f}  "
+          + "  ".join(f"R@{d}={recall(idx, d):.4f}" for d in sorted(args.depths)))
     res = {}
-    for w in args.weights:
-        top = ranked(idx, ce, hyb, w)
-        res[w] = (recall(top, 10), recall(top, 1))  # ties on R@10 go to the better R@1
-        print(f"[val] {args.name} w={w}  R@1={res[w][1]:.4f}  R@10={res[w][0]:.4f}", flush=True)
-    best = max(res, key=res.get)
-    print(f"chosen w = {best} (w=0 is the cross-encoder alone)")
-    np.savez_compressed(out / "cands" / f"{args.name}_val_scores.npz", idx=idx, ce=ce, hyb=hyb)
+    for d in sorted(args.depths):
+        for w in args.weights:
+            top = ranked(idx, ce, hyb, w, d)
+            res[(d, w)] = (recall(top, 10), recall(top, 1))  # ties on R@10 go to the better R@1
+            print(f"[val] {args.name} depth={d} w={w}  R@1={res[(d, w)][1]:.4f}  R@10={res[(d, w)][0]:.4f}",
+                  flush=True)
+    bd, best = max(res, key=res.get)
+    print(f"chosen depth = {bd}, w = {best} (w=0 is the cross-encoder alone)")
+    np.savez_compressed(out / "cands" / f"{args.name}_val_scores.npz", idx=idx[:, :bd], ce=ce[:, :bd],
+                        hyb=hyb[:, :bd], w=best, depth=bd)
     vq = [q["query_id"] for q in val]
-    save_predictions(out / f"{args.name}_val_top10.json", vq, item_ids[ranked(idx, ce, hyb, best)[:, :10]].tolist())
+    save_predictions(out / f"{args.name}_val_top10.json", vq,
+                     item_ids[ranked(idx, ce, hyb, best, bd)[:, :10]].tolist())
+    (out / "logs").mkdir(parents=True, exist_ok=True)
+    (out / "logs" / f"{args.name}_result.json").write_text(json.dumps(
+        {"depth": bd, "w": best, "R@10": res[(bd, best)][0], "R@1": res[(bd, best)][1],
+         "ce_only_R@10": res.get((bd, 0.0), (None,))[0],
+         "grid": [{"depth": d, "w": w, "R@10": r[0], "R@1": r[1]} for (d, w), r in res.items()]}, indent=2))
     if args.skip_test:
         return
 
@@ -191,10 +222,11 @@ def main(args):
     t0 = time.time()
     idx, ce, hyb = rerank(test, te_c)
     print(f"test reranked ({time.time() - t0:.0f}s)")
-    np.savez_compressed(out / "cands" / f"{args.name}_test_scores.npz", idx=idx, ce=ce, hyb=hyb)
+    np.savez_compressed(out / "cands" / f"{args.name}_test_scores.npz", idx=idx[:, :bd], ce=ce[:, :bd],
+                        hyb=hyb[:, :bd], w=best, depth=bd)
     qids = [q["query_id"] for q in test]
     for tag, w in (("", best), ("_only", 0.0)):
-        pred = item_ids[ranked(idx, ce, hyb, w)[:, :10]].tolist()
+        pred = item_ids[ranked(idx, ce, hyb, w, bd)[:, :10]].tolist()
         save_predictions(out / f"{args.name}{tag}_test_top10.json", qids, pred)
         if not args.limit:
             write_submission(out / "submissions" / f"{args.student_id}_{args.name}{tag}.csv", qids, pred)
@@ -209,12 +241,15 @@ if __name__ == "__main__":
     p.add_argument("--cands", default="hybrid_bert", help="prefix of outputs/cands/<prefix>_{train,val,test}.npz")
     p.add_argument("--init", default="bert-base-uncased")
     p.add_argument("--max_len", type=int, default=512)
-    p.add_argument("--depth", type=int, default=30, help="rerank this many hybrid candidates")
+    p.add_argument("--depths", type=int, nargs="+", default=[30],
+                   help="rerank the top-d hybrid candidates; several values are compared on val")
     p.add_argument("--neg_depth", type=int, default=30, help="sample training negatives from this many")
     p.add_argument("--group", type=int, default=8, help="1 gold + group-1 negatives per query")
     p.add_argument("--qbs", type=int, default=4, help="queries per step (pairs = qbs * group)")
     p.add_argument("--epochs", type=int, default=2)
     p.add_argument("--zero_shot", action="store_true", help="no training, score with --init as is")
+    p.add_argument("--ckpt_in", default=None, help="model.pt of a cross-encoder trained earlier by this script")
+    p.add_argument("--pseudo", default=None, help="JSON of pseudo-labelled val/test queries (self_train.py)")
     p.add_argument("--eval_every_epoch", action="store_true")
     p.add_argument("--lr", type=float, default=2e-5)
     p.add_argument("--warmup", type=float, default=0.1)

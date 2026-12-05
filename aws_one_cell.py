@@ -8,14 +8,20 @@
 # on hold until the TA answers. Everything below starts from plain BERT.
 MODEL = "bert-base-uncased"       # BookCorpus + English Wikipedia, MLM + NSP only (model card)
 TAG = "bert"                      # goes into every output name: dense_bert_*, ft_bert_*, hybrid_bert, rerank_bert
-RUN_DENSE = True                  # zero-shot dense baseline, mean + concat (~5 min each)
+# 12-05: the baselines below are done (results_1129_2003.zip) -> all off; this run is self-training only.
+RUN_SELF_TRAIN = True             # pseudo labels on val/test reviews, up to ST_ROUNDS rounds (src/self_train.py)
+ST_ROUNDS = 3                     # each round <= ~2 h (bi-encoder <= 66 min, hybrid 7 min, CE scoring ~45 min)
+ST_TARGET = 0.9                   # pseudo labels must be right 90% of the time on val
+# needs from the 11-29 run, still on this disk: outputs/ckpt/ft_bert_listwise_neg0_ep8 (round-0 bi-encoder)
+# and outputs/ckpt/rerank_bert/model.pt (cross-encoder that scores every round)
+RUN_DENSE = False                 # zero-shot dense baseline, mean + concat (~5 min each)
 FT_EPOCHS = 8                     # upper limit; plain BERT starts with no retrieval skill, so more than e5's 4
 PATIENCE = 2                      # early stopping: stop after 2 epochs without val R@10 gain, keep the best epoch
 EVAL_EVERY_EPOCH = True           # val R@10 after each epoch (~2-3 min extra per epoch; forced on by PATIENCE)
-FT_MAIN = True                    # listwise + 3 BM25 hard negatives (<= ~100 min) -> used by hybrid / rerank
-RUN_HYBRID = True                 # BM25 + the FT_MAIN model -> outputs/cands/hybrid_bert_*.npz (~5 min)
-RUN_RERANK = True                 # BERT cross-encoder over the hybrid top-30, 2 epochs (~2 h)
-FT_ABLATIONS = ["pairwise", "pointwise", "inbatch"]   # run last, <= ~100 / 100 / 60 min; [] to skip
+FT_MAIN = False                   # listwise + 3 BM25 hard negatives (<= ~100 min) -> used by hybrid / rerank
+RUN_HYBRID = False                # BM25 + the FT_MAIN model -> outputs/cands/hybrid_bert_*.npz (~5 min)
+RUN_RERANK = False                # BERT cross-encoder over the hybrid top-30, 2 epochs (~2 h)
+FT_ABLATIONS = []                 # ["pairwise", "pointwise", "inbatch"]: <= ~100 / 100 / 60 min
 STUDENT_ID = "2021190616"
 AUTO_DOWNLOAD = True              # let the browser download the zip at the end
 AUTO_STOP = True                  # stop this notebook at the end (results stay in SageMaker/)
@@ -119,14 +125,20 @@ for abl in FT_ABLATIONS:
     loss, n_neg = ("listwise", 0) if abl == "inbatch" else (abl, 3)
     name = f"ft_{TAG}_{loss}_neg{n_neg}_ep{FT_EPOCHS}"
     jobs.append((name, f"{ft} --loss {loss} --n_neg {n_neg} --name {name}"))
+if RUN_SELF_TRAIN:
+    jobs.append(("self_train", f"{py}/self_train.py {common} --rounds {ST_ROUNDS} --target {ST_TARGET}"))
 
 # stop here (not 2 hours later) if the code on this machine is too old or an input is missing
 scripts = {cmd.split()[1] for _, cmd in jobs}
 old = [s for s in scripts if not (REPO / s).exists()]
 if old:
     raise SystemExit(f"{old} not found -> rerun and paste the GitHub token so the code gets updated")
-if "--patience" not in (REPO / "src/finetune.py").read_text():
+if "--pseudo" not in (REPO / "src/finetune.py").read_text():
     raise SystemExit("src/finetune.py is the old version -> rerun and paste the GitHub token")
+if RUN_SELF_TRAIN:
+    for need_ckpt in ("outputs/ckpt/ft_bert_listwise_neg0_ep8/config.json", "outputs/ckpt/rerank_bert/model.pt"):
+        if not (REPO / need_ckpt).exists():
+            raise SystemExit(f"{need_ckpt} missing (made by the 11-29 run) -> self-training cannot start")
 if RUN_HYBRID and not FT_MAIN and not (REPO / "outputs" / "ckpt" / main_name).exists():
     raise SystemExit(f"outputs/ckpt/{main_name} missing -> set FT_MAIN = True")
 cands = [REPO / "outputs" / "cands" / f"hybrid_{TAG}_{s}.npz" for s in ("train", "val", "test")]
@@ -144,13 +156,13 @@ for name, cmd in jobs:
 print("\n===== validation results =====")
 for log in sorted(glob.glob(str(REPO / "outputs" / "logs" / "*.log"))):
     for line in open(log):
-        if "[val]" in line:
+        if "[val]" in line or "[self-train]" in line or line.startswith("pseudo labels"):
             print(Path(log).stem, "|", line.strip())
 
 zip_path = ROOT / f"results_{time.strftime('%m%d_%H%M')}.zip"
 with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
     for pattern in ["outputs/submissions/*.csv", "outputs/*_top10.json", "outputs/logs/*",
-                    f"outputs/cands/*{TAG}*.npz"]:
+                    f"outputs/cands/*{TAG}*.npz", "outputs/cands/st_*_scores.npz", "outputs/pseudo/*.json"]:
         for f in glob.glob(str(REPO / pattern)):
             z.write(f, Path(f).relative_to(REPO))
 print(f"\nsaved {zip_path} ({zip_path.stat().st_size / 1e6:.1f} MB)")

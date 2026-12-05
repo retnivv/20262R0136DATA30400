@@ -52,6 +52,15 @@ def smoke_subset(catalog, train, val, test, limit):
     return catalog, train, val, test
 
 
+def load_pseudo(path, val, test):
+    # pseudo-labelled queries written by self_train.py: [{"query_id", "item_id", ...}, ...]
+    # -> train-style dicts (reviews of the val/test query + the predicted item)
+    by_id = {q["query_id"]: q for q in val + test}
+    rows = [r for r in load_json(path) if r["query_id"] in by_id]
+    return [{"query_id": r["query_id"], "reviews": by_id[r["query_id"]]["reviews"], "item_id": r["item_id"]}
+            for r in rows]
+
+
 def item_text(item, fields=("title", "store", "features", "description")):
     return " ".join(item[f] for f in fields if item.get(f))
 

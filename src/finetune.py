@@ -21,8 +21,8 @@ import torch.nn.functional as F
 from transformers import AutoModel, AutoTokenizer, get_linear_schedule_with_warmup
 
 from bm25 import BM25
-from utils import (SEED, item_text, load_data, query_text, recall_at_k, save_predictions, set_seed,
-                   topk_from_scores, train_val_split, write_submission)
+from utils import (SEED, item_text, load_data, load_pseudo, query_text, recall_at_k, save_predictions,
+                   set_seed, topk_from_scores, train_val_split, write_submission)
 
 
 class Encoder(torch.nn.Module):
@@ -171,6 +171,11 @@ def main(args):
         keep = {q["item_id"] for q in train + val}
         catalog = [it for it in catalog if it["item_id"] in keep] + \
                   [it for it in catalog if it["item_id"] not in keep][:args.limit * 3]
+    if args.pseudo:
+        # self-training: val/test queries with a confident predicted item join the train pairs
+        extra = load_pseudo(args.pseudo, val, test)
+        print(f"pseudo labels: +{len(extra):,} queries from {args.pseudo}")
+        train = train + extra
 
     item_ids = np.array([it["item_id"] for it in catalog])
     pos_of = {iid: i for i, iid in enumerate(item_ids)}
@@ -182,7 +187,7 @@ def main(args):
     negs = None
     if args.n_neg > 0:
         tag = "bm25_k3_b1" if args.neg_source == "bm25" else f"{args.model.replace('/', '_')}_{args.query_mode}"
-        cache = None if args.limit else out / "cache" / f"hardneg_{tag}_pool{args.neg_pool}.npy"
+        cache = None if (args.limit or args.pseudo) else out / "cache" / f"hardneg_{tag}_pool{args.neg_pool}.npy"
         negs = mine_hard_negatives(ret, train, catalog, gold_idx, args.neg_pool, cache, args.neg_source)
 
     bias = torch.nn.Parameter(torch.zeros((), device=device))  # only used by pointwise
@@ -242,10 +247,9 @@ def main(args):
                 run_loss = 0.0
 
         if not (args.eval_every_epoch or ep == args.epochs - 1):
-            if not args.limit:
-                # not evaluated this epoch: still save so a stopped notebook doesn't lose everything
-                ret.model.bert.save_pretrained(ckpt)
-                ret.tok.save_pretrained(ckpt)
+            # not evaluated this epoch: still save so a stopped notebook doesn't lose everything
+            ret.model.bert.save_pretrained(ckpt)
+            ret.tok.save_pretrained(ckpt)
             continue
         e_item_emb, e_val_pred, r1, r10 = evaluate(ret, val, catalog, item_ids)
         log.append({"epoch": ep + 1, "R@1": r1, "R@10": r10})
@@ -255,9 +259,8 @@ def main(args):
             best, best_ep, bad = (r10, r1), ep + 1, 0
             item_emb, val_pred = e_item_emb, e_val_pred
             best_state = {k: v.detach().cpu().clone() for k, v in ret.model.state_dict().items()}
-            if not args.limit:
-                ret.model.bert.save_pretrained(ckpt)  # the checkpoint folder always holds the best epoch
-                ret.tok.save_pretrained(ckpt)
+            ret.model.bert.save_pretrained(ckpt)  # the checkpoint folder always holds the best epoch
+            ret.tok.save_pretrained(ckpt)
         else:
             bad += 1
             if args.patience and bad >= args.patience:
@@ -308,6 +311,7 @@ if __name__ == "__main__":
     p.add_argument("--patience", type=int, default=0,
                    help="early stopping: stop after this many epochs without val improvement (0 = off); "
                         "turns on --eval_every_epoch, the best epoch is kept")
+    p.add_argument("--pseudo", default=None, help="JSON of pseudo-labelled val/test queries (self_train.py)")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--skip_test", action="store_true")
     a = p.parse_args()

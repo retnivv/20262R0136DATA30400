@@ -5,6 +5,7 @@ Besides the usual submission, it saves the top-N candidates (with both scores) f
 train / val / test query to outputs/cands/, which rerank.py reads.
 """
 import argparse
+import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -95,6 +96,9 @@ def main(args):
           + "  ".join(f"R@{k}={v:.4f}" for k, v in r.items()))
     save_predictions(out / f"{args.name}_val_top10.json", [q["query_id"] for q in val],
                      item_ids[val_top[:, :10]].tolist())
+    (out / "logs").mkdir(parents=True, exist_ok=True)
+    (out / "logs" / f"{args.name}_result.json").write_text(json.dumps(
+        {"alpha": best, "R@1": hit_rates(val_top, gold_val, [1])[1], **{f"R@{k}": v for k, v in r.items()}}, indent=2))
     if args.skip_test:
         return
     test_top = candidates("test", test)
