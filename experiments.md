@@ -87,3 +87,22 @@ Rule: pretrained models must not be fine-tuned on Amazon data (course rule; TA 2
 - Checkpoints trained for retrieval / QA on MS MARCO (e.g. `intfloat/e5-base` v1, `cross-encoder/ms-marco-*`, `sentence-transformers/msmarco-*`): **not used** until the TA confirms them. Some MS MARCO web passages come from amazon.com pages (full-text search of MS MARCO v1.1 train on the HF dataset viewer: 606 of 82,326 queries have rows matching "amazon.com"), which may fall under "Amazon data as part of a mixture".
 - `BAAI/bge-*`: English training list not documented on the card; the BGE data release includes Amazon-Review-Zh -> avoided.
 - `mixedbread-ai/mxbai-rerank-*`, `jinaai/jina-reranker-v2-*`, `BAAI/bge-reranker-*`: training data not disclosed or same issue as bge -> avoided.
+
+## Pseudo-label analysis (2026-12-05, `src/pseudo_label_analysis.py`, CPU, no test labels used)
+
+Confidence of the best pipeline (CE + hybrid, w=2) on its rank-1 item, measured the same way on val (gold known) and test (count only). Val R@1 of the pipeline is 0.340, so most rank-1 items are wrong unless filtered.
+
+| rule | val coverage | val precision of rank 1 | test queries passing | expected right / wrong on test |
+|---|---|---|---|---|
+| margin (rank1 - rank2 of the final z-score) >= 2 | 44.0% | 55.7% | 8,351 | ~4,650 / ~3,700 |
+| margin >= 4 | 22.9% | 74.8% | 4,075 | ~3,050 / ~1,025 |
+| margin >= 6 | 12.1% | 90.1% | 2,204 | ~1,985 / ~220 |
+| softmax share of rank 1 >= 0.99 | 15.2% | 90.1% | 2,700 | ~2,430 / ~270 |
+| CE alone and hybrid alone agree on rank 1 | 31.8% | 67.4% | 6,073 | ~4,090 / ~1,980 |
+| agree & margin >= 3 & one query per item | 21.8% | 80.0% | 3,879 | ~3,100 / ~780 |
+| agree & margin >= 5 & one query per item | 14.5% | 90.7% | 2,590 | ~2,350 / ~240 |
+
+- Precision rises steeply only above margin ~2; below that the rank-1 item is right 10-22% of the time regardless of the margin.
+- "Agree" (two different scorers pick the same item) is a strong filter on its own (67% vs 34% overall).
+- Rank-1 item shared by several queries: val 3.1%, test 25.3%. Expected, since test has 10x more queries over the same catalog; keeping only the most confident query per item costs little precision-wise and removes duplicates.
+- At ~90% precision about 2,600 test queries (13%) get a label, i.e. +14% on top of the 18,000 real train pairs. These queries are already ranked right, so any gain has to come from the retrained model generalising to the other queries.
