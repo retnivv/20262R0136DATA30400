@@ -1,4 +1,5 @@
 import csv
+import gzip
 import json
 import random
 from pathlib import Path
@@ -21,6 +22,11 @@ def set_seed(seed=SEED):
 
 
 def load_json(path):
+    # data/ in the repo holds gzip copies (catalog.json.gz, ...); a plain .json next to it wins
+    path = Path(path)
+    if not path.exists() and path.with_name(path.name + ".gz").exists():
+        with gzip.open(path.with_name(path.name + ".gz"), "rt", encoding="utf-8") as f:
+            return json.load(f)
     with open(path, encoding="utf-8") as f:
         return json.load(f)
 

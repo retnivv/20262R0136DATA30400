@@ -226,12 +226,12 @@ __marimo__/
 # Course documents (assignment spec, AWS guide, report drafts)
 *.pdf
 
-# Provided dataset: graders already have it; do not commit
-catalog.json
-train_gold.json
-test_queries.json
-category_taxonomy.txt
-data/
+# Provided dataset: committed as data/*.json.gz (+ data/category_taxonomy.txt), never as raw JSON
+/catalog.json
+/train_gold.json
+/test_queries.json
+/category_taxonomy.txt
+data/*.json
 
 # Kaggle submissions and large intermediate artifacts
 *_final.csv

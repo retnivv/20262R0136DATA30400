@@ -1,6 +1,5 @@
 # Paste this whole file into ONE cell of a SageMaker notebook (kernel: conda_pytorch) and run.
-# Before running: put catalog.json, train_gold.json, test_queries.json, category_taxonomy.txt
-# into /home/ec2-user/SageMaker/data/ (drag & drop in the JupyterLab file browser).
+# The data comes with the repo (data/*.json.gz); nothing to upload.
 # At the end the results zip is downloaded by the browser and the notebook stops itself.
 # Keep the browser tab open until then, and check "Stopped" in the console afterwards.
 
@@ -91,10 +90,15 @@ else:
 sh("git log --oneline -1")
 
 # 3) data
+# the repo ships the data as data/*.json.gz (read directly by src/utils.py); raw files in
+# SageMaker/data/ are used instead if they are there
 need = ["catalog.json", "train_gold.json", "test_queries.json", "category_taxonomy.txt"]
-missing = [n for n in need if not (DATA / n).exists()]
+if any(not (DATA / n).exists() for n in need):
+    DATA = REPO / "data"
+missing = [n for n in need if not (DATA / n).exists() and not (DATA / f"{n}.gz").exists()]
 if missing:
-    raise SystemExit(f"put these files in {DATA} first: {missing}")
+    raise SystemExit(f"data files missing in {DATA}: {missing}")
+print("data:", DATA)
 
 # 4) packages (wiped on every stop). torch already comes with conda_pytorch.
 sh(f"{sys.executable} -m pip install -q transformers sentence-transformers scikit-learn")

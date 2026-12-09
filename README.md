@@ -9,15 +9,17 @@ python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\act
 pip install -r requirements.txt
 ```
 
-Put the provided files in `data/` (or pass another folder with `--data_dir`):
+The provided dataset is in the repo, gzip-compressed (63 MB instead of 191 MB), and is read as is; nothing to download or unpack:
 
 ```
 data/
-  catalog.json
-  train_gold.json
-  test_queries.json
+  catalog.json.gz
+  train_gold.json.gz
+  test_queries.json.gz
   category_taxonomy.txt
 ```
+
+`--data_dir` (default `data`) can point to another folder; a plain `catalog.json` there is used before `catalog.json.gz`. The `.gz` files are byte-for-byte the provided JSON files (`gzip -dc data/catalog.json.gz | cmp - catalog.json`).
 
 ## Run
 
