@@ -136,7 +136,7 @@ def main(args):
         pseudo = out / "pseudo" / f"round{r}.json"
         pseudo.write_text(json.dumps([{**x, "item_id": item_ids[x["item_pos"]]} for x in rows], indent=1))
         bi = f"st_r{r}_bi"
-        run(script("finetune.py") + common + ["--model", args.bi_init, "--loss", "listwise", "--n_neg", "0",
+        run(script("finetune.py") + common + ["--model", args.bi_init, "--loss", "listwise", "--n_neg", str(args.bi_neg),
                                               "--epochs", str(args.epochs), "--patience", str(args.patience),
                                               "--bs", str(args.bi_bs), "--pseudo", str(pseudo), "--name", bi])
         bi_val = json.loads((out / "logs" / f"{bi}.json").read_text())
@@ -183,8 +183,10 @@ if __name__ == "__main__":
     p.add_argument("--target", type=float, default=0.9, help="val precision the pseudo labels must reach")
     p.add_argument("--min_val", type=int, default=100, help="the threshold must keep at least this many val queries")
     p.add_argument("--bi_init", default="bert-base-uncased", help="every round's bi-encoder starts from this")
-    p.add_argument("--bi_ckpt", default="outputs/ckpt/ft_bert_listwise_neg0_ep8",
-                   help="round-0 bi-encoder (fine-tuned without pseudo labels)")
+    p.add_argument("--bi_ckpt", default="outputs/ckpt/ft_bert_listwise_neg3_ep8",
+                   help="round-0 bi-encoder (fine-tuned without pseudo labels; its hybrid is the best one)")
+    p.add_argument("--bi_neg", type=int, default=3,
+                   help="BM25 hard negatives per query when retraining the bi-encoder (same as --bi_ckpt)")
     p.add_argument("--ce_init", default="bert-base-uncased")
     p.add_argument("--ce_ckpt", default="outputs/ckpt/rerank_bert/model.pt",
                    help="cross-encoder used to score every round (trained without pseudo labels)")

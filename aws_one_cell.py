@@ -10,7 +10,7 @@ TAG = "bert"                      # goes into every output name: dense_bert_*, f
 # 12-05: the baselines below are done (results_1129_2003.zip) -> all off; this run is self-training only.
 RUN_SELF_TRAIN = True             # runs run_self_train.sh (the submitted script) -> its settings are the ones used:
                                   # 3 rounds, 90% val precision, final rerank depth 30/50/100 picked on val (<= ~10.5 h)
-# needs from the 11-29 run, still on this disk: outputs/ckpt/ft_bert_listwise_neg0_ep8 (round-0 bi-encoder)
+# needs from the 11-29 run, still on this disk: outputs/ckpt/ft_bert_listwise_neg3_ep8 (round-0 bi-encoder)
 # and outputs/ckpt/rerank_bert/model.pt (cross-encoder that scores every round)
 RUN_DENSE = False                 # zero-shot dense baseline, mean + concat (~5 min each)
 FT_EPOCHS = 8                     # upper limit; plain BERT starts with no retrieval skill, so more than e5's 4
@@ -147,7 +147,7 @@ if old:
 if "--pseudo" not in (REPO / "src/finetune.py").read_text():
     raise SystemExit("src/finetune.py is the old version -> rerun and paste the GitHub token")
 if RUN_SELF_TRAIN:
-    for need_ckpt in ("outputs/ckpt/ft_bert_listwise_neg0_ep8/config.json", "outputs/ckpt/rerank_bert/model.pt"):
+    for need_ckpt in ("outputs/ckpt/ft_bert_listwise_neg3_ep8/config.json", "outputs/ckpt/rerank_bert/model.pt"):
         if not (REPO / need_ckpt).exists():
             # run_self_train.sh would train it first (~4-5 h); stop instead of spending that by surprise
             raise SystemExit(f"{need_ckpt} missing (made by the 11-29 run) -> self-training would retrain it first")
