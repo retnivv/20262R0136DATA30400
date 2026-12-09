@@ -106,3 +106,30 @@ Confidence of the best pipeline (CE + hybrid, w=2) on its rank-1 item, measured 
 - "Agree" (two different scorers pick the same item) is a strong filter on its own (67% vs 34% overall).
 - Rank-1 item shared by several queries: val 3.1%, test 25.3%. Expected, since test has 10x more queries over the same catalog; keeping only the most confident query per item costs little precision-wise and removes duplicates.
 - At ~90% precision about 2,600 test queries (13%) get a label, i.e. +14% on top of the 18,000 real train pairs. These queries are already ranked right, so any gain has to come from the retrained model generalising to the other queries.
+
+## Category signal (2026-12-09, `src/category_signal.py`, CPU ~1 min, val only)
+
+Idea (lecture 11 "infusing user-interested aspects", lecture 5 classification): predict the category of the reviews and of every catalog item, and boost candidates whose category agrees. Two TF-IDF (1-2 gram) + SGD logistic classifiers over the 500 leaf paths, trained on the train split only:
+
+| classifier | val accuracy |
+|---|---|
+| reviews -> leaf category | acc@1 0.650, acc@5 0.901 |
+| item metadata -> leaf category (val gold items, never seen in training) | acc@1 0.793 |
+
+Train-split items keep their true category. Category score `cat = log sum_c p_q(c) p_i(c)` (leaf, or summed to level 1/2/3), added as `+ w * cat` to the hybrid top-100 score and to the final top-30 score `z(ce) + 2 z(hyb)`. w is picked on one half of val and scored on the other half ("held-out").
+
+| category score | hybrid R@10 (held-out) | hybrid R@50 at best w | final R@10 (held-out) |
+|---|---|---|---|
+| none (baseline) | 0.6625 | 0.8725 | 0.6920 |
+| predicted query category, leaf (raw log-prob) | 0.6620 | 0.8725 | 0.6920 |
+| predicted, level 1 / 2 / 3 | 0.6620 | 0.8725 | 0.6920 |
+| **oracle**: true query category, leaf | 0.6750 | 0.8900 | 0.6950 |
+| oracle, level 1 / 2 / 3 | 0.6580-0.6630 | 0.8725-0.8755 | 0.6910-0.6920 |
+
+(z-scoring the category score instead of the raw log-prob: same picture, oracle leaf 0.6660 / final 0.6920.)
+
+Why it does not help (final top-10 on val, item category = true or predicted):
+- 66.7% of the wrong items in the top-10 already have the gold item's leaf category (a lower bound, the item classifier is 79% accurate).
+- When rank 1 is wrong, it is in the gold leaf 72.1% of the time and in the gold top-level category 95.6% of the time.
+- So the text matching already finds the right category. The errors are confusions between products of the same category (substitutes), which a category signal cannot separate. Even a perfect query category adds at most +1.3 points to the hybrid and +0.3 to the final pipeline.
+- Decision: no GPU time on category multi-task learning. Better targets are signals that separate items inside a category (store/brand, attributes such as size/colour/model numbers, the reranker itself).
