@@ -11,6 +11,8 @@ TAG = "bert"                      # goes into every output name: dense_bert_*, f
 RUN_SELF_TRAIN = True             # pseudo labels on val/test reviews, up to ST_ROUNDS rounds (src/self_train.py)
 ST_ROUNDS = 3                     # each round <= ~2 h (bi-encoder <= 66 min, hybrid 7 min, CE scoring ~45 min)
 ST_TARGET = 0.9                   # pseudo labels must be right 90% of the time on val
+ST_FINAL_DEPTHS = [30, 50, 100]   # final CE reranks this many hybrid candidates; val picks one
+                                  # (hybrid recall ceiling R@30/50/100 = 0.81/0.87/0.94; depth 100 adds ~1 h)
 # needs from the 11-29 run, still on this disk: outputs/ckpt/ft_bert_listwise_neg0_ep8 (round-0 bi-encoder)
 # and outputs/ckpt/rerank_bert/model.pt (cross-encoder that scores every round)
 RUN_DENSE = False                 # zero-shot dense baseline, mean + concat (~5 min each)
@@ -130,7 +132,8 @@ for abl in FT_ABLATIONS:
     name = f"ft_{TAG}_{loss}_neg{n_neg}_ep{FT_EPOCHS}"
     jobs.append((name, f"{ft} --loss {loss} --n_neg {n_neg} --name {name}"))
 if RUN_SELF_TRAIN:
-    jobs.append(("self_train", f"{py}/self_train.py {common} --rounds {ST_ROUNDS} --target {ST_TARGET}"))
+    jobs.append(("self_train", f"{py}/self_train.py {common} --rounds {ST_ROUNDS} --target {ST_TARGET} "
+                                  f"--final_depths {' '.join(map(str, ST_FINAL_DEPTHS))}"))
 
 # stop here (not 2 hours later) if the code on this machine is too old or an input is missing
 scripts = {cmd.split()[1] for _, cmd in jobs}

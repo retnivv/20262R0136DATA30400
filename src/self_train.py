@@ -192,7 +192,7 @@ if __name__ == "__main__":
     p.add_argument("--patience", type=int, default=2)
     p.add_argument("--bi_bs", type=int, default=32, help="bi-encoder batch size (32 = same as the baseline runs)")
     p.add_argument("--depths", type=int, nargs="+", default=[30], help="rerank depth inside the rounds")
-    p.add_argument("--final_depths", type=int, nargs="+", default=[30, 50], help="depths compared at the end")
+    p.add_argument("--final_depths", type=int, nargs="+", default=[30, 50, 100], help="depths compared at the end")
     p.add_argument("--ce_epochs", type=int, default=2)
     p.add_argument("--skip_final", action="store_true")
     p.add_argument("--limit", type=int, default=0, help="tiny run for checking the code on CPU")
