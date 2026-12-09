@@ -75,6 +75,13 @@ if not REPO.exists():
         sh(f"git clone -q https://{token}@{URL} {REPO}", show=False)
         sh(f"git -C {REPO} remote set-url origin https://{URL}")   # drop token from config
 else:
+    # files of the repo edited on this server (e.g. this cell saved into the repo folder) block the pull:
+    # set them aside instead of losing them (`git stash list` / `git stash pop` brings them back)
+    dirty = subprocess.run("git status --porcelain --untracked-files=no", shell=True, cwd=REPO,
+                           capture_output=True, text=True).stdout.strip()
+    if dirty:
+        print("local edits on this server:\n" + dirty)
+        sh("git stash")
     try:
         sh("git pull --ff-only")
     except RuntimeError:
