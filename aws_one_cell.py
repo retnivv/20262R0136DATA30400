@@ -8,11 +8,8 @@
 MODEL = "bert-base-uncased"       # BookCorpus + English Wikipedia, MLM + NSP only (model card)
 TAG = "bert"                      # goes into every output name: dense_bert_*, ft_bert_*, hybrid_bert, rerank_bert
 # 12-05: the baselines below are done (results_1129_2003.zip) -> all off; this run is self-training only.
-RUN_SELF_TRAIN = True             # pseudo labels on val/test reviews, up to ST_ROUNDS rounds (src/self_train.py)
-ST_ROUNDS = 3                     # each round <= ~2 h (bi-encoder <= 66 min, hybrid 7 min, CE scoring ~45 min)
-ST_TARGET = 0.9                   # pseudo labels must be right 90% of the time on val
-ST_FINAL_DEPTHS = [30, 50, 100]   # final CE reranks this many hybrid candidates; val picks one
-                                  # (hybrid recall ceiling R@30/50/100 = 0.81/0.87/0.94; depth 100 adds ~1 h)
+RUN_SELF_TRAIN = True             # runs run_self_train.sh (the submitted script) -> its settings are the ones used:
+                                  # 3 rounds, 90% val precision, final rerank depth 30/50/100 picked on val (<= ~10.5 h)
 # needs from the 11-29 run, still on this disk: outputs/ckpt/ft_bert_listwise_neg0_ep8 (round-0 bi-encoder)
 # and outputs/ckpt/rerank_bert/model.pt (cross-encoder that scores every round)
 RUN_DENSE = False                 # zero-shot dense baseline, mean + concat (~5 min each)
@@ -132,11 +129,11 @@ for abl in FT_ABLATIONS:
     name = f"ft_{TAG}_{loss}_neg{n_neg}_ep{FT_EPOCHS}"
     jobs.append((name, f"{ft} --loss {loss} --n_neg {n_neg} --name {name}"))
 if RUN_SELF_TRAIN:
-    jobs.append(("self_train", f"{py}/self_train.py {common} --rounds {ST_ROUNDS} --target {ST_TARGET} "
-                                  f"--final_depths {' '.join(map(str, ST_FINAL_DEPTHS))}"))
+    # the same script graders run, so this run and the submitted code cannot drift apart
+    jobs.append(("run_self_train", f"PYTHON={sys.executable} bash run_self_train.sh {DATA} {STUDENT_ID}"))
 
 # stop here (not 2 hours later) if the code on this machine is too old or an input is missing
-scripts = {cmd.split()[1] for _, cmd in jobs}
+scripts = {t for _, cmd in jobs for t in cmd.split() if t.endswith((".py", ".sh"))}
 old = [s for s in scripts if not (REPO / s).exists()]
 if old:
     raise SystemExit(f"{old} not found -> rerun and paste the GitHub token so the code gets updated")
@@ -145,7 +142,8 @@ if "--pseudo" not in (REPO / "src/finetune.py").read_text():
 if RUN_SELF_TRAIN:
     for need_ckpt in ("outputs/ckpt/ft_bert_listwise_neg0_ep8/config.json", "outputs/ckpt/rerank_bert/model.pt"):
         if not (REPO / need_ckpt).exists():
-            raise SystemExit(f"{need_ckpt} missing (made by the 11-29 run) -> self-training cannot start")
+            # run_self_train.sh would train it first (~4-5 h); stop instead of spending that by surprise
+            raise SystemExit(f"{need_ckpt} missing (made by the 11-29 run) -> self-training would retrain it first")
 if RUN_HYBRID and not FT_MAIN and not (REPO / "outputs" / "ckpt" / main_name).exists():
     raise SystemExit(f"outputs/ckpt/{main_name} missing -> set FT_MAIN = True")
 cands = [REPO / "outputs" / "cands" / f"hybrid_{TAG}_{s}.npz" for s in ("train", "val", "test")]
