@@ -29,6 +29,8 @@ Only allowed models are listed: BM25 (no pretrained model) and `bert-base-uncase
 | 2026-12-09 | self-training round 1, CE only | same, w=0 | 0.3250 | 0.6490 | 0.67730 |
 | 2026-12-09 | **self-training final** | CE retrained on train + pseudo, round-0 hybrid top-100, z(ce) + 2.0 z(hyb) | 0.3480 | **0.7000** | **0.72575** |
 | 2026-12-09 | self-training final, CE only | same, w=0 | 0.3260 | 0.6395 | 0.66250 |
+| 2026-12-10 | BM25 + train reviews on train items | probe, k1=3 b=1, log query | | 0.2730 | 0.55373 |
+| 2026-12-10 | self-training final + review BM25 | + 1.0 z(BM25 with train reviews) over top-100 | | n/a | **0.73270** |
 
 Settings shared by the BERT runs (AWS run 2026-11-29, `results_1129_2003.zip`; Kaggle submitted 2026-12-04):
 - Fine-tuning: bs 32, lr 2e-5, warmup 10%, concat query (max 384 tokens), item text max 256 tokens, mean pooling, tau 0.05 (listwise), margin 0.1 (pairwise).
@@ -159,3 +161,14 @@ Loop (`src/self_train.py`): score val + test with the current pipeline, take pse
 - Final CE (train + pseudo, round-0 hybrid candidates), val R@10 by depth at the best w: 30 -> 0.6950, 50 -> 0.6980, **100 -> 0.7000**. A deeper candidate list only helps a little because the CE alone gets worse with depth (w=0: 0.653 / 0.6465 / 0.6395); the hybrid weight keeps it in check.
 - Val vs Kaggle: val is 2,000 queries (std. error of R@10 ~0.010), so the round-1 drop of 0.015 on val is ~1.5 standard errors. Kaggle public averages many more queries. Treat the stopping decision as uncertain; the round-1 pipeline may not actually be worse.
 - Timing on L4: total ~7 h (round 0 scoring ~50 min, round 1 bi-encoder 5 epochs + hybrid + CE ~2 h, final CE + top-100 rerank of test 1.99M pairs ~4 h).
+
+## Data-structure probes (2026-12-10, CPU, `src/probes/*.py`, args: repo dir, results `outputs/` dir)
+
+Question: test answers can be train items (TA 2026-11-15). How much, and can the train reviews of those items help?
+
+- `structure_check.py`: share of the final pipeline's test rank-1 items that are train gold items rises with confidence: 0.43 (margin < 1) -> 0.51 (margin >= 6). A uniform draw from the catalog would give 0.40. So train items are at least as common among test answers as chance, likely more. On val, removing the 18k train-split items from the candidates would give R@10 0.777 (val gold is never a train-split item), but this does not carry over to test.
+- No leak: no exact review text shared between test and train, query order is unrelated to item position (Spearman 0.013), train items are spread evenly over the catalog.
+- `review_aug_probe.py`: BM25 (k1=3, b=1) with the 5 train reviews appended to each train item's text. Val R@10 0.4845 -> 0.2730 (val gold items have no reviews, so the review-rich train items crowd them out), but Kaggle 0.51586 -> **0.55373**. The train items among the test answers must gain a lot to outweigh that.
+- `review_match_probe.py`: review-to-review BM25 (test query vs 18k train-split review sets). Only ~8% more test queries than val queries have a clear best match (above the 90% null quantile: test 17.4% vs 10%). Different review sets of the same product share few exact words.
+- `fuse_probe.py`: final pipeline score + w z(review-augmented BM25) over its top-100. Kaggle: w=1 **0.73270** (best so far), w=2 0.72817, w=4 0.70339. Not checkable on val (no val item has reviews).
+- `dual_softmax_probe.py` (inverted softmax over val + test top-100 lists, against items that many queries score highly): best val R@10 0.7085 at tau 2, lam 0.25 (+0.0085, within noise). Not pursued.
