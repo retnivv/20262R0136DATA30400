@@ -23,6 +23,12 @@ Only allowed models are listed: BM25 (no pretrained model) and `bert-base-uncase
 | 2026-11-29 | hybrid | 0.3 z(BM25) + 0.7 z(FT BERT listwise neg3) | 0.3090 | 0.6625 | 0.67982 |
 | 2026-11-29 | hybrid + cross-encoder | BERT CE, pooled [CLS] head, 2 epochs, top-30, z(ce) + 2.0 z(hybrid) | 0.3400 | **0.6920** | **0.71376** |
 | 2026-11-29 | cross-encoder only | same, w=0 | 0.3230 | 0.6475 | 0.67781 |
+| 2026-12-09 | self-training round 1, bi-encoder | listwise neg3 retrained on train + 2,975 pseudo pairs, best ep 3 | 0.2615 | 0.5465 | 0.59069 |
+| 2026-12-09 | self-training round 1, hybrid | 0.2 z(BM25) + 0.8 z(round-1 bi) | 0.3120 | 0.6480 | 0.68043 |
+| 2026-12-09 | self-training round 1, CE + hybrid | CE retrained on train + pseudo, top-30, w=1.0 | 0.3500 | 0.6770 | 0.72232 |
+| 2026-12-09 | self-training round 1, CE only | same, w=0 | 0.3250 | 0.6490 | 0.67730 |
+| 2026-12-09 | **self-training final** | CE retrained on train + pseudo, round-0 hybrid top-100, z(ce) + 2.0 z(hyb) | 0.3480 | **0.7000** | **0.72575** |
+| 2026-12-09 | self-training final, CE only | same, w=0 | 0.3260 | 0.6395 | 0.66250 |
 
 Settings shared by the BERT runs (AWS run 2026-11-29, `results_1129_2003.zip`; Kaggle submitted 2026-12-04):
 - Fine-tuning: bs 32, lr 2e-5, warmup 10%, concat query (max 384 tokens), item text max 256 tokens, mean pooling, tau 0.05 (listwise), margin 0.1 (pairwise).
@@ -133,3 +139,23 @@ Why it does not help (final top-10 on val, item category = true or predicted):
 - When rank 1 is wrong, it is in the gold leaf 72.1% of the time and in the gold top-level category 95.6% of the time.
 - So the text matching already finds the right category. The errors are confusions between products of the same category (substitutes), which a category signal cannot separate. Even a perfect query category adds at most +1.3 points to the hybrid and +0.3 to the final pipeline.
 - Decision: no GPU time on category multi-task learning. Better targets are signals that separate items inside a category (store/brand, attributes such as size/colour/model numbers, the reranker itself).
+
+## Self-training (AWS 2026-12-09, commit f1474de, `bash run_self_train.sh data`, `results_1209_2240.zip`; Kaggle 2026-12-10)
+
+Loop (`src/self_train.py`): score val + test with the current pipeline, take pseudo labels (CE and hybrid agree on rank 1, one query per item, margin of the final z-score >= m, m = smallest value giving >= 90% rank-1 precision on val), retrain the bi-encoder from `bert-base-uncased` on train + pseudo, rebuild the hybrid, retrain the CE from `bert-base-uncased`, repeat while val R@10 improves (max 3 rounds). The final CE is trained on train + the pseudo labels of the best round and picks depth 30/50/100 and w on val. Pseudo labels use predicted items only; no test label is known or estimated.
+
+- Round 0 reproduces the 11-29 pipeline byte for byte (`st_r0_hyb.csv` == `hybrid_bert.csv`, `st_r0_ce.csv` == `rerank_bert.csv`).
+- Pseudo labels from round 0: margin >= 4.75 -> val precision 90.2%, 282 val + 2,693 test queries (~264 expected wrong on test).
+
+| step | round 0 val / Kaggle | round 1 val / Kaggle |
+|---|---|---|
+| bi-encoder | 0.5190 / 0.55071 | 0.5465 / 0.59069 |
+| hybrid | 0.6625 / 0.67982 | 0.6480 / 0.68043 |
+| CE only | 0.6475 / 0.67781 | 0.6490 / 0.67730 |
+| CE + hybrid | 0.6920 / 0.71376 | 0.6770 / 0.72232 |
+
+- Round 1 val R@10 dropped (0.692 -> 0.677), so the loop stopped and the final CE used the round-0 candidates. Kaggle moved the other way (0.71376 -> 0.72232).
+- The round-1 bi-encoder is clearly better alone (+0.028 val, +0.040 Kaggle), but the hybrid with BM25 gains nothing on val (best alpha fell from 0.3 to 0.2).
+- Final CE (train + pseudo, round-0 hybrid candidates), val R@10 by depth at the best w: 30 -> 0.6950, 50 -> 0.6980, **100 -> 0.7000**. A deeper candidate list only helps a little because the CE alone gets worse with depth (w=0: 0.653 / 0.6465 / 0.6395); the hybrid weight keeps it in check.
+- Val vs Kaggle: val is 2,000 queries (std. error of R@10 ~0.010), so the round-1 drop of 0.015 on val is ~1.5 standard errors. Kaggle public averages many more queries. Treat the stopping decision as uncertain; the round-1 pipeline may not actually be worse.
+- Timing on L4: total ~7 h (round 0 scoring ~50 min, round 1 bi-encoder 5 epochs + hybrid + CE ~2 h, final CE + top-100 rerank of test 1.99M pairs ~4 h).
