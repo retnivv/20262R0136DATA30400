@@ -31,6 +31,9 @@ Only allowed models are listed: BM25 (no pretrained model) and `bert-base-uncase
 | 2026-12-09 | self-training final, CE only | same, w=0 | 0.3260 | 0.6395 | 0.66250 |
 | 2026-12-10 | BM25 + train reviews on train items | probe, k1=3 b=1, log query | | 0.2730 | 0.55373 |
 | 2026-12-10 | self-training final + review BM25 | + 1.0 z(BM25 with train reviews) over top-100 | | n/a | **0.73270** |
+| 2026-12-10 | LTR combiner, metadata-side scores | `src/ltr_fuse.py`, gradient-boosted trees on val (5-fold) | | 0.6935 | 0.72383 |
+| 2026-12-10 | LTR combiner, all features (incl. memory flag) | same, memory simulated on val | | 0.8270 (sim) | 0.52442 (full) / 0.54527 (sim) |
+| 2026-12-10 | LTR combiner, robust | scores only, monotone, top-100 | | 0.7735 (sim) | 0.73229 (full) / 0.72907 (sim) |
 
 Settings shared by the BERT runs (AWS run 2026-11-29, `results_1129_2003.zip`; Kaggle submitted 2026-12-04):
 - Fine-tuning: bs 32, lr 2e-5, warmup 10%, concat query (max 384 tokens), item text max 256 tokens, mean pooling, tau 0.05 (listwise), margin 0.1 (pairwise).
@@ -185,4 +188,16 @@ Question: test answers can be train items (TA 2026-11-15). How much, and can the
   - metadata only 0.398 | 0.401 | 0.396; memory appended to the item text 0.427 | 0.569 | 0.326.
   - Two separate BM25 axes (reviews <-> metadata, reviews <-> memory reviews) with hand-set fusion are worse than appending: z(meta) + w max(z(review) - t, 0) best 0.408; bonus for the top-k review matches only, best 0.420 (k=3, w=0.5). The two scores are not on one scale, and every item with memory gets an extra chance, so items without memory are crowded out (0.04-0.34). A learned combiner (learning to rank with a "has memory" feature, trained on a split-review simulation) is needed rather than fixed weights.
   - Cutting the item text to its first 200 / 300 / 400 words: 0.401 / 0.401 / 0.403 vs full 0.398. The front of the item text (title, first features) carries the signal, so the 256-token item cut is not a big loss for BM25.
+- LTR combiner (`src/ltr_fuse.py`, 2026-12-10, CPU ~6 min). Candidates: hybrid top-100 + memory top-20. Trained on the 2,000 val queries with the split-review memory simulation, 5-fold CV; test memory = all 20k train items ("sim": 2 memory reviews vs query reviews 3-5, "full": 5 vs 5).
+
+  | combiner | val R@10 all / gold has memory / none | Kaggle |
+  |---|---|---|
+  | z(ce) + 2 z(hyb) | 0.7000 / 0.7228 / 0.6836 | 0.72575 |
+  | + 1.0 z(appended BM25) | 0.7635 / 0.9116 / 0.6569 | 0.73270 |
+  | LTR, metadata-side scores only | 0.6935 / 0.7168 / 0.6767 | 0.72383 |
+  | LTR, all features | 0.8270 / 0.9247 / 0.7567 | 0.52442 / 0.54527 |
+  | LTR, robust (scores only, monotone, top-100) | 0.7735 / 0.9092 / 0.6758 | 0.73229 / 0.72907 |
+
+  - The full-feature LTR collapses on Kaggle. On val, "item has memory" almost means "train-split item", and those are never the val answer unless the memory match is strong, so the model learns to push train items down. Its test rank-1 is a train item only 6-9% of the time (0.45-0.50 for the other runs), while many test answers are train items.
+  - Even the robust LTR gains +0.07 on the simulation but nothing on Kaggle. The simulation overstates the memory signal by a lot: appending memory gives +0.064 on the simulated val but +0.007 on Kaggle. Likely reason (not verified): the simulated memory reviews come from the same 5-review instance as the query, and reviews sampled together are more alike than two separate review sets of the same item. Conclusion: the split-review simulation cannot be used to tune how much to trust train reviews; Kaggle is the only check, and the memory gain so far is ~+0.007.
 - `dual_softmax_probe.py` (inverted softmax over val + test top-100 lists, against items that many queries score highly): best val R@10 0.7085 at tau 2, lam 0.25 (+0.0085, within noise). Not pursued.
