@@ -20,7 +20,8 @@ the item text then gets the rest of --max_len.
 --q_budget tokens, every chunk is scored with the item, and the chunk scores are pooled with
 logsumexp (a soft max, in the spirit of BERT-MaxP/SumP passage aggregation). Training applies the
 listwise loss to the pooled scores (at most --max_chunks_train chunks per query per step).
---neg_top_k k draws k of the negatives from hybrid ranks 1..--neg_top (harder) and the rest below.
+--neg_top_k k draws k of the negatives from hybrid ranks 1..--neg_top (harder) and the rest below;
+--neg_dedup skips near-duplicates of the gold item (same title words) as negatives.
 --train_shuffle / --drop_review_p: training-time augmentation of the review set (order, one left out).
 --clean_text removes markup from reviews and item text before the CE sees them.
 --tta K averages the CE scores of K review orders at val/test time (test-time augmentation).
@@ -279,6 +280,15 @@ def main(args):
         steps = math.ceil(len(train) / args.qbs) * args.epochs
         sched = get_linear_schedule_with_warmup(opt, int(steps * args.warmup), steps)
         rng = np.random.default_rng(SEED)
+        # --neg_dedup J: a candidate whose title shares >= J (Jaccard of word sets) with the gold title is
+        # likely the same product in another size/colour, so it is not used as a negative
+        if args.neg_dedup:
+            ttok = [set(re.findall(r"[a-z0-9]+", (it.get("title") or "").lower())) for it in catalog]
+
+            def not_dup(g, cands):
+                keep = [c for c in cands if len(ttok[g] & ttok[c]) < args.neg_dedup * max(1, len(ttok[g] | ttok[c]))]
+                return np.array(keep if keep else list(cands), dtype=cands.dtype)
+
         # training-time augmentation; its own generator, so negatives are drawn exactly as without it
         aug_on = args.train_shuffle or args.drop_review_p > 0
         rng_aug = np.random.default_rng(SEED + 1)
@@ -309,11 +319,15 @@ def main(args):
                 if args.neg_top_k:  # k negatives from hybrid ranks 1..neg_top, the rest from neg_top+1..neg_depth
                     hi, lo = tr_idx[i][:args.neg_top], tr_idx[i][args.neg_top:]
                     hi, lo = hi[hi != gold[i]], lo[lo != gold[i]]
+                    if args.neg_dedup:
+                        hi, lo = not_dup(gold[i], hi), not_dup(gold[i], lo)
                     k = min(args.neg_top_k, args.group - 1, len(hi))
                     pick = np.concatenate([rng.choice(hi, k, replace=False),
                                            rng.choice(lo, min(args.group - 1 - k, len(lo)), replace=False)])
                 else:
                     negs = tr_idx[i][tr_idx[i] != gold[i]]
+                    if args.neg_dedup:
+                        negs = not_dup(gold[i], negs)
                     pick = rng.choice(negs, min(args.group - 1, len(negs)), replace=False)
                 for c in [gold[i], *pick]:
                     qs.append(qt)
@@ -439,6 +453,8 @@ if __name__ == "__main__":
     p.add_argument("--neg_top", type=int, default=10, help="with --neg_top_k: the 'hard' part is ranks 1..neg_top")
     p.add_argument("--neg_top_k", type=int, default=0,
                    help="negatives per query drawn from hybrid ranks 1..neg_top (0 = all uniform from top neg_depth)")
+    p.add_argument("--neg_dedup", type=float, default=0.0,
+                   help="skip negatives whose title word-set Jaccard with the gold title is >= this (0 = off)")
     p.add_argument("--group", type=int, default=8, help="1 gold + group-1 negatives per query")
     p.add_argument("--qbs", type=int, default=4, help="queries per step (pairs = qbs * group)")
     p.add_argument("--epochs", type=int, default=2)
