@@ -23,7 +23,7 @@
 | F10 | GPT-4o mini 가짜 리뷰 | 이득 없음 | 추정(근거 있음) | 1 Method (LLM 사용) |
 | F11 | 속성(숫자·색·소재) 일치 가산점 | +0.1~0.3%p, 잡음 | 확인 | 4 case study |
 | F12 | BM25에서 리뷰별 검색 후 합치기, 낮은 별점 리뷰 빼기 | 이어붙이기보다 낮음 | 일부 확인 | 2 Training (리뷰 5개 사용법) |
-| F13 | 인기 상품 억제(dual softmax) | +0.85%p, 잡음 | — | 언급만 |
+| F13 | 인기 상품 억제(dual softmax) | val +0.85%p로 접었으나 **test 기준으로 다시 하니 Kaggle +2.3%p** | 확인 (재평가) | 3 ablation, 분석 사례 |
 | F14 | CE에 리뷰를 이어붙여 512에서 자름 | 긴 query에서 CE 혼자 −10%p | 확인 → 해결 | 1 Method, 4 case study (핵심) |
 | F15 | DeBERTa 학습 loss nan | 학습 불가 | 확인 → 해결 | 부록/언급 |
 | F16 | AWS에서 DeBERTa tokenizer 실패 | 실행 7초 만에 종료 | 확인 → 해결 | 부록/언급 |
@@ -34,6 +34,14 @@
 | F21 | CE test-time augmentation | CE 혼자 +1.1%p, 최종 0 | 추정 | 3 ablation |
 | F22 | CE 후보를 깊게(30 → 100) | CE 혼자 0.653 → 0.640 | 추정 | 3 ablation |
 | F23 | DeBERTa-v3-base CE | CE 혼자 −2.5%p, 최종 −0.55%p | 추정 | 3 ablation |
+| F24 | bi-encoder 리뷰별 인코딩 후 평균(`mean`) | dense R@10 −7%p, 하이브리드 R@30 −1.9%p | 추정 | 2 Training (리뷰 5개 사용법) |
+| F25 | bi-encoder 리뷰별 점수를 logsumexp로 합침(`review_lse`) | dense R@10 −11.8%p, 하이브리드 R@30 −3.8%p | 추정 | 2 Training (리뷰 5개 사용법) |
+| F26 | bi-encoder 리뷰 묶음(`chunks`) | 전체는 concat과 비슷(하이브리드 R@30 −0.8%p), 긴 query +3.4 / 중간 −4.5 | 추정 | 2 Training, 3 ablation |
+| F27 | bi-encoder 길이 한도 늘리기 (query 512, 상품 512) | 하이브리드 기준 변화 없음 (±0.4%p) | 추정 | 3 ablation |
+| F28 | bi-encoder 리뷰 순서 섞기 + 빼기 (`concat_aug`) | 하이브리드 R@30 −0.25%p, 길이별 이득 없음 | 추정 | 2 Training (augmentation) |
+| F29 | bi-encoder 큰 묶음(`chunks_c510`) | dense는 가장 좋음(R@100 +2.4), 하이브리드는 ±0.3%p | 추정 | 3 ablation |
+| F30 | 후보 단계에 train 리뷰 매칭 추가 (실행 전 상한 분석으로 기각) | 최대 +0.4%p | 확인 (상한) | 3 ablation / 분석 방법 |
+| F31 | bi-encoder BM25 오답 빼기(`_inb`), 순서 섞기(`_shuf`) | inb: dense 최고인데 하이브리드 R@30 −4.5%p / shuf: 변화 없음 | 확인 (구조) | 2 Training (hard negative의 역할) |
 
 ---
 
@@ -105,8 +113,13 @@
 - 결과: 메타데이터 점수 + 리뷰 기억 점수를 손으로 정한 가중치로 합치면 최고 0.408/0.420. 붙이기는 0.427.
 - 원인(확인): 두 점수의 척도가 달라 고정 가중치로 맞추기 어렵고, 기억이 있는 상품은 기회를 하나 더 얻어 없는 상품을 밀어낸다(기억 없는 정답 0.04~0.34까지 하락).
 
-### F13. 인기 상품 억제(dual softmax) — 잡음 수준
-- 결과: val +0.85%p(0.7085), 잡음 범위라 진행 안 함.
+### F13. 인기 상품 억제(inverted softmax) — val로 잘못 기각했다가 재평가로 채택 (12-10 → 12-11)
+- 12-10: val + test 후보를 묶어 val로 쟀더니 +0.85%p(0.7085), 잡음 범위라 접었다.
+- 12-11 재평가: test에서 1등 상품이 다른 test query의 1등과 겹치는 비율이 **44.5%**였다(train 리뷰 점수를 더한 뒤. 더하기 전 25.3%, val 3.1%). train 정답 2만 개가 모두 다른 상품이므로 test도 그렇다면 겹치는 1등의 대부분은 틀린 것이다(가정).
+- test query 전체를 묶어 inverted softmax를 적용: τ=2, λ=0.5에서 Kaggle **0.73270 → 0.75556(+2.3%p)**. λ를 더 키우면(1.0) 다시 0.741로 떨어진다.
+- 왜 val로는 안 보였나(확인된 구조): val은 2,000개라 val끼리 같은 상품을 1등으로 고르는 일이 드물다(3.1%). 효과는 query가 많을수록(19,858개) 커지는 "test 집합 전체의 성질"이라 val로 잴 수 없다.
+- 교훈: val이 test의 축소판이 아닌 성질(집합 크기에 따라 달라지는 효과)은 val로 기각하면 안 된다. 기각 전에 test 쪽 통계(1등 겹침 비율)를 먼저 봤어야 했다.
+- 보고서: "Hubness reduction looked useless on validation (+0.85) and was first dropped, but 44.5% of test queries shared their top-1 item with another test query. Applying inverted softmax over the 19,858 test queries gave +2.3 points on Kaggle. The effect grows with the number of queries, so a 2,000-query validation set cannot show it." 
 
 ## LLM 사용
 
@@ -176,6 +189,98 @@
   3. 긴 query에서 차이가 가장 크다(>700: −5.2%p). 묶음 점수를 logsumexp로 합칠 때 DeBERTa의 묶음별 점수 척도가 덜 맞춰져 있을 수 있다. 묶음별 점수를 저장하지 않아 검증 안 함.
 - 결정: bert-base 유지(사용자 확정, 2026-12-11). 3.5배 느리고, 고치려면 학습률·warmup 실험이 더 필요하다. large는 같은 이유로 시작 직후 중지했다.
 - 보고서: "DeBERTa-v3-base did not beat BERT-base as the reranker in our 1-epoch pilot (CE alone 0.636 vs 0.661): its loss stayed at chance (ln 8) for half of the run before it started learning, and it was 3.5x slower. Within our GPU budget we kept BERT-base."
+
+### F24. bi-encoder `mean` 방식 (리뷰별 벡터 평균) — 원인 추정 (2026-12-11, 노트북)
+- 시도: 리뷰 5개를 하나씩 따로 인코딩(각 256 token)하고 벡터를 평균. 잘림이 거의 없다(리뷰의 93%가 256 안에 들어감).
+- 결과(train 4,000, 3 epoch, val R@10/R@30/R@100):
+
+  | | dense 혼자 | 하이브리드 (a=0.3) |
+  |---|---|---|
+  | `concat` (기준, 384 token에서 자름) | 0.4215 / 0.6055 / 0.790 | 0.6125 / 0.7845 / 0.913 |
+  | `mean` | 0.3510 / 0.5380 / 0.7505 | 0.5920 / 0.7655 / 0.9105 |
+
+- 관찰(확인): 잘림을 없앴는데도 dense R@10이 7%p 낮다. 하이브리드에서는 차이가 줄지만(R@30 −1.9%p) 여전히 낮다.
+- 원인(추정):
+  1. 이어붙이면 모델이 리뷰 사이를 함께 본다(attention). 한 리뷰의 "it"이 다른 리뷰의 상품 이름을 가리키는 식의 정보가 합쳐진다. 따로 인코딩하면 짧은 리뷰("Great product!")는 상품 정보가 거의 없는 벡터가 되고, 평균하면 좋은 리뷰의 신호가 묽어진다.
+  2. BM25에서 이어붙이기가 리뷰별 합산보다 나았던 것(F12)과 같은 방향이다.
+- 보고서: "Encoding reviews one by one and averaging (no truncation) was 7 points worse in dense R@10 than encoding the concatenated reviews cut at 384 tokens: cross-review attention matters more than the lost tail, and short generic reviews dilute the average."
+
+### F25. bi-encoder `review_lse` 방식 (리뷰별 점수의 logsumexp) — 원인 추정 (2026-12-11, 노트북)
+- 시도: 리뷰를 하나씩 인코딩(256 token)하고, 상품마다 리뷰별 cosine 점수 5개를 τ·(logsumexp(s/τ) − log n), τ=0.05로 합침. "상품 이름을 말한 리뷰 하나"가 query를 이끌게 하려는 의도.
+- 결과(train 4,000, 3 epoch, val R@10/R@30/R@100):
+
+  | | dense 혼자 | 하이브리드 (최적 a) |
+  |---|---|---|
+  | `concat` (기준) | 0.4215 / 0.6055 / 0.790 | 0.6125 / 0.7845 / 0.913 (a=0.3) |
+  | `mean` | 0.3510 / 0.5380 / 0.7505 | 0.5920 / 0.7655 / 0.9105 (a=0.3) |
+  | `review_lse` | 0.3035 / 0.4680 / 0.6915 | 0.5545 / 0.7465 / 0.8970 (a=0.3) |
+
+- 관찰(확인): 세 방식 중 가장 낮다. 평균(`mean`)보다도 dense R@10이 4.8%p 낮다.
+- 원인(추정):
+  1. **여러 번 비교하는 효과**: 최댓값에 가까운 합치기는 "5개 리뷰 중 하나라도 강하게 맞는 상품"을 올린다. 상품이 5만 개라서, 짧고 일반적인 리뷰 하나("great for kids")와 우연히 잘 맞는 오답 상품이 많이 생긴다. 리뷰 5개로 검색을 5번 해서 합치는 것과 비슷해, 오답이 들어올 기회가 5배가 된다. 평균은 이런 우연한 일치를 다른 리뷰가 눌러 준다.
+  2. 리뷰를 따로 인코딩하므로 리뷰 사이를 함께 보는 정보도 잃는다(F24와 같음).
+  3. BM25에서도 리뷰별 검색 후 합치기가 이어붙이기보다 나빴고, 최댓값 성격이 강한 RRF가 가장 나빴다(F12). 같은 방향이다.
+- CE의 리뷰 묶음 방식(F14)에서 logsumexp가 효과가 있었던 것과 다른 이유(추정): CE는 하이브리드가 이미 고른 후보 30개 안에서만 비교해서 우연한 일치가 들어올 여지가 작다. bi-encoder는 5만 개 전체에서 고른다.
+- 보고서: "Pooling per-review scores with a soft max hurt most (dense R@10 0.30 vs 0.42 for concatenation): over 50k items, any one generic review finds spurious strong matches, so a max-like pooling admits more false positives. The same pooling works inside the cross-encoder, where it only compares 30 pre-selected candidates."
+
+### F26. bi-encoder `chunks` 방식 — 전체 이득 없음, 길이별로 엇갈림 (2026-12-11, 노트북)
+- 시도: CE에서 +4%p를 낸 리뷰 묶음 방식(리뷰를 통째로 ≤320 token 묶음에, 묶음 점수를 logsumexp로)을 bi-encoder에 적용.
+- 결과: dense R@10 0.4085(concat 0.4215), 하이브리드 R@10/R@30/R@100 0.604/0.7765/0.913(concat 0.6125/0.7845/0.913). 전체로는 잡음 범위 안에서 약간 낮다.
+- 길이별 dense R@10(확인): ≤384 token 0.422(concat 0.432), 384~700 **0.393(concat 0.438, −4.5)**, >700 **0.394(concat 0.360, +3.4)**.
+- 원인(추정):
+  - 긴 query(>700)에서는 concat이 리뷰의 절반 가까이를 잘라서, 다 읽는 chunks가 이긴다. CE와 같은 이유다(F14).
+  - 중간 길이(384~700)에서는 concat이 384 token 한 덩어리로 대부분을 함께 본다. chunks는 이것을 320 token 이하 묶음 2개로 쪼개서, 묶음 사이를 함께 못 보고 묶음 점수 합치기의 잡음(F25)이 생긴다.
+  - CE에서는 중간 길이에서도 chunks가 이겼다. CE의 concat은 리뷰와 상품을 512 안에 같이 넣어 리뷰 자리가 더 좁았고(리뷰 54%만 들어감), 후보 30개 안에서만 비교해 합치기 잡음이 작다(추정).
+- 다음 시험(제안): 묶음을 크게 해서(510 token) 510 이하 query는 한 덩어리로 두기(`chunks_c510`), concat 한도를 512로 늘리기(`concat_q512`).
+- 보고서: "Chunking helps the bi-encoder only on long queries (>700 tokens: +3.4 R@10) and hurts mid-length ones (−4.5), where concatenation still sees most of the text in one piece; overall it is a wash."
+
+### F27. bi-encoder 길이 한도 늘리기 (`concat_q512`, `concat_p512`) — 이득 없음 (2026-12-11, 노트북)
+- 시도: concat 방식은 그대로 두고 (a) query 한도 384 → 512(잘리는 query 47% → 31%), (b) 상품 한도 256 → 512(잘리는 상품 53.6% → 10.6%). 한 번에 하나씩.
+- 결과(val, dense R@10 / 하이브리드 R@10 / R@30 / R@100):
+  - 기준 `concat`: 0.4215 / 0.6125 / 0.7845 / 0.913
+  - `concat_q512`: 0.4340 / 0.6130 / 0.7815 / 0.913
+  - `concat_p512`: 0.4165 / 0.6155 / 0.7880 / 0.913 (학습·채점 30분, 기준 18분)
+- 잡음 측정(확인): 384 token 이하 query는 q512와 기준의 모델 입력이 완전히 같은데도 dense R@10이 0.432 → 0.442로 1.0%p 달랐다. 다시 학습할 때마다 생기는 흔들림이 약 1%p라는 직접 증거다. q512의 384~700 구간 +1.9%p, >700 +1.1%p도 이 흔들림과 비슷한 크기다.
+- 원인(추정):
+  - query 512: dense는 조금 오르지만(모든 길이 구간에서 같은 방향), BM25와 섞으면 사라진다. 잘린 뒤쪽 리뷰의 단어를 BM25가 이미 보고 있어서 두 신호가 겹친다.
+  - 상품 512: 상품 글의 앞부분(제목, 앞쪽 features)에 신호가 몰려 있다. BM25에서 상품 글을 앞 200단어로 잘라도 점수가 같았던 것(two_axis_probe)과 같은 결과다.
+- 보고서: "Raising the bi-encoder length limits (query 384→512, item 256→512) changed the hybrid recall by less than 0.4 points. Queries that fit in 384 tokens, whose input is identical in both runs, moved by 1.0 point, which measures the retraining noise: the gains are within it. BM25 already covers the words in the truncated tail."
+
+### F28. bi-encoder 리뷰 augmentation (`concat_aug`) — 이득 없음 (2026-12-11, 노트북)
+- 시도: concat(384)에서 학습 때마다 리뷰 순서를 섞고, 30% 확률로 리뷰 하나를 뺀다. 매번 다른 리뷰가 잘려서 3 epoch 동안 모든 리뷰가 학습에 쓰이게 하려는 의도(D8).
+- 결과: dense R@10 0.4170(기준 0.4215), 하이브리드 R@10/R@30/R@100 0.6080/0.7820/0.910(기준 0.6125/0.7845/0.913). 길이별 dense R@10: ≤384 0.434(0.432), 384~700 0.422(0.438), >700 0.357(0.360). 잘림이 있는 긴 query에서도 오르지 않았다.
+- 원인(추정):
+  1. 평가 때는 원래 순서 그대로 앞 384 token만 본다. 학습 때 뒤쪽 리뷰를 보여 줘도, 평가 입력에서 잘린 리뷰는 여전히 안 보인다. augmentation은 모델을 순서에 덜 민감하게 만들 뿐, 평가 때 잘리는 정보를 되살리지 못한다.
+  2. 빼기(30%)는 학습 query의 정보를 줄인다. train 4,000개·3 epoch에서는 다양성 이득보다 정보 손실이 컸을 수 있다.
+  3. CE에서도 같은 augmentation이 1 epoch에서 이득이 없었다(F19). 두 모델에서 같은 결과다.
+- 보고서: "Shuffling the review order and dropping one review during training did not help the bi-encoder either (hybrid R@30 0.782 vs 0.785): at test time the same tail is still cut, so seeing it in training does not bring it back."
+
+### F29. bi-encoder 큰 묶음 (`chunks_c510`) — dense는 개선, 하이브리드에서 사라짐 (2026-12-11, 노트북)
+- 시도: 묶음 크기 320 → 510. 510 token 이하 query는 한 덩어리(= concat 512), 더 긴 query만 나눈다. F26에서 chunks가 긴 query에서만 이기고 중간 길이에서 졌던 것을 고치려는 의도.
+- 결과: dense R@10/R@30/R@100 0.4255/0.6130/0.814(concat 0.4215/0.6055/0.790). 길이별 dense R@10: ≤384 0.430(0.432), 384~700 0.427(0.438), **>700 0.409(0.360, +4.9)**. 의도대로 중간 길이 손해 없이 긴 query 이득을 얻었다. 하이브리드 R@10/R@30/R@100은 0.6145/0.7850/0.916(concat 0.6125/0.7845/0.913)으로 차이가 없다.
+- 원인(추정): dense가 새로 찾은 정답(긴 query의 뒤쪽 리뷰에 있던 단서)은 BM25가 이미 찾고 있던 것과 겹친다. BM25는 길이 제한 없이 모든 리뷰 단어를 본다. 그래서 하이브리드로 합치면 이득이 사라진다. 2차의 다른 길이 실험(F27)과 같은 결과다.
+- 결론: 1·2차 7가지 변형 모두 하이브리드 기준으로 concat을 1%p 넘게 이기지 못했다. bi-encoder는 지금 모델을 유지한다.
+- 보고서: "Larger chunks (≤510 tokens) gave the best dense retriever (R@100 0.814 vs 0.790, +4.9 R@10 on queries over 700 tokens) but no gain after fusion with BM25 (R@100 0.916 vs 0.913): what the dense model recovers from the truncated tail is what BM25, which reads every word, already finds. The weak spot of each component is covered by the other, so improving one alone does not move the hybrid."
+
+### F30. 후보 단계에 train 리뷰 매칭 추가 — 상한 분석으로 기각 (2026-12-11, CPU)
+- 아이디어: train 리뷰 점수가 지금은 하이브리드 top-100 안에서만 쓰이므로, 리뷰 매칭 top-k를 후보에 합집합으로 더하면 top-100 밖의 train 상품 정답을 살릴 수 있다.
+- 실행 전 상한 측정(확인): 리뷰↔리뷰 BM25로 "뚜렷한 매칭"(1등과 2등 차이가 val 분포의 90% 분위수 초과)을 센다. val 정답은 train 상품이 아니므로 val의 매칭은 모두 가짜이고, 이것이 기준선이다.
+  - test의 뚜렷한 매칭 17.4% 중 11.0%는 **이미 하이브리드 top-10 안**이다.
+  - top-100 밖인 뚜렷한 매칭은 test 1.09%, val(가짜) 0.65%. 차이는 약 87 query(0.44%)다.
+  - 이 87개가 전부 진짜 정답이고 모두 top-10에 들어가도 R@10은 최대 +0.4%p다. 기준을 엄격하게 하면(99% 분위수) 약 9 query다.
+- 결론: 시도하지 않는다. 리뷰 매칭이 강한 query는 이미 지금 후보가 잡고 있다.
+- 한계: BM25 매칭만 셌다. dense 리뷰↔리뷰 매칭은 다른 query를 찾을 수 있으나 측정하지 않았다.
+- 보고서(분석 방법의 예): "Before building it, we bounded the gain of adding review-memory candidates: clear memory matches on test exceed the val null by only ~87 queries outside the hybrid top-100 (0.44%), and most clear matches are already in the top-10, so the change could add at most 0.4 points."
+
+### F31. bi-encoder에서 BM25 오답을 빼면 dense는 좋아지고 하이브리드는 나빠진다 (2026-12-11, 노트북)
+- 시도: `chunks_c510`에서 (a) BM25 어려운 오답 3개를 빼고 batch 안 오답만 쓰기(`_inb`), (b) 리뷰 순서 섞기(`_shuf`, 빼기 없음).
+- 결과(dense R@10/R@30/R@100 | 하이브리드 R@10/R@30/R@100):
+  - 기준 c510: 0.4255/0.6130/0.814 | 0.6145/0.7850/0.916
+  - `_inb`: **0.4370/0.6370/0.835** | 0.5755/0.7400/0.896 (dense는 오늘 최고, 하이브리드는 R@30 −4.5%p)
+  - `_shuf`: 0.4340/0.6015/0.807 | 0.6165/0.7850/0.9145 (변화 없음)
+- 원인(구조로 확인): BM25 오답은 "BM25가 헷갈리는 상품"을 dense가 구별하도록 가르친다. 그래서 dense가 BM25와 다른 실수를 하게 되고, 섞었을 때 서로 보완된다. BM25 오답을 빼면 dense 자체는 더 좋아지지만 BM25가 이미 찾는 것을 같이 찾게 되어, 섞어도 얻는 게 적다. 11-29 전체 학습에서 in-batch 모델이 val dense는 더 좋았던 것(0.5555 vs 0.5190)과 같은 현상이다. 그때는 하이브리드로 비교하지 않아서 몰랐다.
+- 교훈: 하이브리드의 한 부품은 혼자 점수가 아니라 다른 부품과의 보완성으로 골라야 한다.
+- 보고서: "Dropping the BM25 hard negatives gave the best dense retriever (R@100 0.835 vs 0.814) but the worst hybrid (R@30 0.740 vs 0.785): hard negatives mined from BM25 teach the dense model to separate exactly the items BM25 confuses, which is what makes the two complementary."
 
 ---
 

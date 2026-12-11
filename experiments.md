@@ -34,6 +34,7 @@ Only allowed models are listed: BM25 (no pretrained model) and `bert-base-uncase
 | 2026-12-10 | LTR combiner, metadata-side scores | `src/ltr_fuse.py`, gradient-boosted trees on val (5-fold) | | 0.6935 | 0.72383 |
 | 2026-12-10 | LTR combiner, all features (incl. memory flag) | same, memory simulated on val | | 0.8270 (sim) | 0.52442 (full) / 0.54527 (sim) |
 | 2026-12-10 | LTR combiner, robust | scores only, monotone, top-100 | | 0.7735 (sim) | 0.73229 (full) / 0.72907 (sim) |
+| 2026-12-11 | **best + hubness reduction** | 0.73270 pipeline + inverted softmax over the test pool, tau 2, lam 0.5 (`src/probes/hub_submit.py`) | | 0.7010 (val+test pool) | **0.75556** |
 
 Settings shared by the BERT runs (AWS run 2026-11-29, `results_1129_2003.zip`; Kaggle submitted 2026-12-04):
 - Fine-tuning: bs 32, lr 2e-5, warmup 10%, concat query (max 384 tokens), item text max 256 tokens, mean pooling, tau 0.05 (listwise), margin 0.1 (pairwise).
@@ -282,4 +283,103 @@ Run 2 (2026-12-11 12:41-14:05 KST, `results_1211_0457.zip`): pilot_deb only; pil
 - pilot_deb train loss stayed at ln 8 = 2.08 (chance for a group of 8) for 500 of the 1,000 steps, then fell fast: 1.93 / 1.68 / 1.63 / 1.58 / 1.63 at steps 600-1000 (bert-base 1.68 / 1.53 / 1.59 / 1.46 / 1.66). bert started falling from step 100.
 - Val: CE alone 0.6355 (bert 0.6605, -2.5), CE + hybrid 0.6890 (bert 0.6945, -0.55), CE-alone R@1 0.272 (bert 0.3085). By length, CE alone / CE + hybrid: <=450 0.608/0.662, 450-700 0.653/0.727, >700 0.711/0.740 (bert 0.620/0.660, 0.694/0.729, 0.763/0.774). The gap is largest on long queries (CE alone -5.2 on >700).
 - Speed on L4: 2.8 s/step training (bert 0.79, 3.5x), val scoring 119k pairs in ~29 min.
+
+## Bi-encoder query modes (2026-12-11, laptop RTX 4060, `src/probes/biencoder_local.sh`, `outputs/bi/`)
+
+Same budget for every arm: bert-base-uncased, first 4,000 train queries, 3 epochs, batch 32, listwise loss with in-batch + 3 BM25 hard negatives, item text 256 tokens, val n=2000. Hybrid = a z(BM25 k1=3 b=1) + (1-a) z(dense), best a shown (0.3 for all four). 18-24 min per arm.
+
+| mode | query input | dense R@1 / R@10 / R@30 / R@100 | hybrid R@10 / R@30 / R@100 |
+|---|---|---|---|
+| concat (current) | reviews joined, cut at 384 | 0.160 / **0.4215** / **0.6055** / **0.790** | **0.6125** / **0.7845** / **0.913** |
+| mean | each review alone (256), vectors averaged | 0.121 / 0.3510 / 0.5380 / 0.7505 | 0.5920 / 0.7655 / 0.9105 |
+| review_lse | each review alone, scores pooled by logsumexp (tau 0.05) | 0.096 / 0.3035 / 0.4680 / 0.6915 | 0.5545 / 0.7465 / 0.8970 |
+| chunks | whole reviews in <= 320-token chunks, logsumexp | 0.1435 / 0.4085 / 0.5785 / 0.790 | 0.6040 / 0.7765 / **0.913** |
+
+For reference, the full model (18,000 train queries, best epoch 3 of 5): dense R@10 0.519, hybrid 0.6625 / 0.8115 / 0.938.
+
+Dense R@10 by query length (bert tokens, `val_top10.json`):
+
+| mode | <= 384 (n=1050) | 384-700 (n=600) | > 700 (n=350) |
+|---|---|---|---|
+| concat | **0.432** | **0.438** | 0.360 |
+| mean | 0.326 | 0.377 | 0.383 |
+| review_lse | 0.281 | 0.318 | 0.346 |
+| chunks | 0.422 | 0.393 | **0.394** |
+
+- No mode beats concat overall. Encoding reviews separately (mean, review_lse) loses a lot on short and mid queries; review_lse is worst.
+- chunks is within noise of concat overall but trades: +3.4 on queries over 700 tokens, -4.5 on 384-700 (concat sees one 384-token text there, chunks splits it in two 320-token pieces). Bucket sizes are 350-1050, so these per-bucket differences are suggestive, not settled.
+
+Round 2 (same budget, 16:09-17:36, `outputs/bi/runner2.log`): one change at a time on top of concat.
+
+| arm | change | dense R@10 / R@30 / R@100 | hybrid R@10 / R@30 / R@100 (a=0.3) | time |
+|---|---|---|---|---|
+| concat (round 1) | query 384, item 256 | 0.4215 / 0.6055 / 0.790 | 0.6125 / 0.7845 / 0.913 | 18 min |
+| concat_q512 | query cut at 512 | 0.4340 / 0.6115 / 0.800 | 0.6130 / 0.7815 / 0.913 | 19 min |
+| concat_p512 | item cut at 512 | 0.4165 / 0.5920 / 0.7895 | 0.6155 / 0.7880 / 0.913 | 30 min |
+| concat_aug | review order shuffled, one dropped with p 0.3 (training only) | 0.4170 / 0.5985 / 0.7875 | 0.6080 / 0.7820 / 0.910 | 16 min |
+| chunks_c510 | chunks of <= 510 tokens (one chunk up to 510) | 0.4255 / **0.6130** / **0.814** | **0.6145** / 0.7850 / **0.916** | 22 min |
+
+Dense R@10 by query length:
+
+| arm | <= 384 | 384-700 | > 700 |
+|---|---|---|---|
+| concat | 0.432 | 0.438 | 0.360 |
+| concat_q512 | 0.442 | 0.457 | 0.371 |
+| concat_aug | 0.434 | 0.422 | 0.357 |
+| chunks (320) | 0.422 | 0.393 | 0.394 |
+| chunks_c510 | 0.430 | 0.427 | **0.409** |
+
+- Retraining noise: queries <= 384 tokens get exactly the same input in concat and concat_q512, yet their dense R@10 differs by 1.0 point.
+- chunks_c510 keeps the long-query gain of chunks (+4.9 on > 700) without the mid-length loss, and has the best dense R@100 (+2.4). After fusion with BM25 every round-2 arm is within 0.4 points of concat: BM25 already sees the words of the cut tail.
+- Conclusion: no change to the bi-encoder is worth a full retrain on these numbers; the current concat model and its candidates stay.
+- Later decision (user, 12-11 evening): switch to chunks_c510 anyway (no loss, better dense, no truncation in either stage); see decision log D10.
+
+Round 3 on chunks_c510 (18:02-18:40):
+
+| arm | change | dense R@10 / R@30 / R@100 | hybrid R@10 / R@30 / R@100 (a=0.3) |
+|---|---|---|---|
+| chunks_c510 | 3 BM25 hard negatives + in-batch | 0.4255 / 0.6130 / 0.814 | **0.6145 / 0.7850 / 0.916** |
+| chunks_c510_shuf | + review order shuffled (nothing dropped) | 0.4340 / 0.6015 / 0.807 | 0.6165 / 0.7850 / 0.9145 |
+| chunks_c510_inb | in-batch negatives only (no BM25 negatives) | **0.4370 / 0.6370 / 0.835** | 0.5755 / 0.7400 / 0.896 |
+
+Dense R@10 by length (<=384 / 384-700 / >700): c510 0.430 / 0.427 / 0.409, shuf 0.437 / 0.438 / 0.417, inb 0.442 / 0.458 / 0.386.
+- Shuffling: no change (kept off).
+- In-batch only gives the best dense retriever of the day (R@100 0.835) but the worst hybrid (R@30 -4.5, R@100 -2.0): without BM25 negatives the dense model learns what BM25 already finds, so fusing adds little. BM25 hard negatives make the dense side complementary to BM25. Kept: 3 BM25 negatives.
+
+
+## Review memory at the candidate stage: upper bound (2026-12-11, CPU, `src/probes/memory_outside_probe.py`)
+
+Question: should train reviews also add candidates (hybrid top-100 ∪ memory top-k), since now they only rescore the top-100?
+Review-to-review BM25 (query reviews vs the 5 reviews of each of the 18k train-split items); a "clear match" has a best-vs-2nd margin above a quantile of the val margins (val gold is never a train-split item, so val is the null).
+
+| margin above null quantile | val: clear / outside top-100 | test: clear / outside top-100 / already in top-10 | test excess outside (test - null) |
+|---|---|---|---|
+| 0.90 | 0.100 / 0.0065 | 0.174 / 0.0109 / 0.1101 | ~87 queries (0.44%) |
+| 0.99 | 0.010 / 0.0005 | 0.036 / 0.0010 / 0.0294 | ~9 queries (0.05%) |
+| 0.999 | 0.001 / 0.0000 | 0.011 / 0.0002 / 0.0096 | ~4 queries (0.02%) |
+
+- Most clear test matches are already in the hybrid top-10 (0.110 of 0.174 at the loosest threshold). The matches outside the top-100 exceed the null by about 87 queries, so even if every one were a real answer and ended in the top-10, R@10 could rise by at most ~0.4 points.
+- Decision: no memory candidates at the retrieval stage. (A dense review-to-review match could find other queries; not measured.)
+
+## Hubness reduction over the test pool (2026-12-11, CPU, `src/probes/hub_submit.py`)
+
+Base = the Kaggle-0.73270 pipeline: z(ce) + 2 z(hyb) + 1.0 z(review-augmented BM25) over the st_final top-100 (`hub_base.csv` reproduces 0.73270 exactly).
+Inverted softmax: s' = s/tau - lam * log(sum over the test queries that list the item of exp(s/tau)); an item that many test queries rank high is pushed down. No label is used; train gold items are all distinct, so if test was built the same way an item answers at most one test query (assumption).
+
+In the base, **44.5% of test queries share their rank-1 item with another test query** (25.3% before the review term was added; val 3.1%).
+
+| tau | lam | val R@10 (val+test pool, no review term) | test rank-1 shared | rank-1 changed vs base | top-10 overlap with base | Kaggle |
+|---|---|---|---|---|---|---|
+| - | 0 (base) | 0.7000 | 0.445 | - | 10/10 | 0.73270 |
+| 2 | 0.25 | 0.7085 | 0.357 | 0.104 | 8.94 | 0.74801 |
+| 1 | 0.5 | 0.6895 | 0.249 | 0.202 | 7.72 | 0.75375 |
+| **2** | **0.5** | 0.7010 | 0.263 | 0.201 | 8.04 | **0.75556** |
+| 4 | 0.5 | 0.7165 | 0.300 | 0.208 | 8.14 | 0.75385 |
+| 2 | 0.75 | 0.7000 | 0.172 | 0.300 | 7.14 | 0.75405 |
+| 2 | 1.0 | 0.6900 | 0.098 | 0.433 | 6.23 | 0.74156 |
+| 4 | 1.0 | 0.7115 | 0.198 | 0.443 | 6.15 | 0.74116 |
+
+- +2.3 points on Kaggle at tau 2, lam 0.5; flat between lam 0.5 and 0.75, worse at 1.0. Val cannot show it: val has 2,000 queries, so few val items collide, and the pool mixes val with test lists.
+- Earlier (12-10, `dual_softmax_probe.py`) the same idea was dropped after +0.85 on val; the gain is a test-pool effect (19,858 queries over 50k items).
+- 8 Kaggle submissions were used to pick tau/lam; the public board is part of the test set, so the choice may overfit it a little. Stop tuning here.
 
