@@ -7,8 +7,14 @@
 # on hold until the TA answers. Everything below starts from plain BERT.
 MODEL = "bert-base-uncased"       # BookCorpus + English Wikipedia, MLM + NSP only (model card)
 TAG = "bert"                      # goes into every output name: dense_bert_*, ft_bert_*, hybrid_bert, rerank_bert
-# 12-05: the baselines below are done (results_1129_2003.zip) -> all off; this run is self-training only.
-RUN_SELF_TRAIN = True             # runs run_self_train.sh (the submitted script) -> its settings are the ones used:
+# 12-11: cross-encoder pilots only (run_pilots.sh: one change at a time vs the same baseline, ~5 h),
+# then a second zip with the checkpoints + candidate files needed later (another account, README link).
+RUN_PILOTS = True                 # runs run_pilots.sh -> outputs/pilot/ (needs outputs/cands/hybrid_bert_*.npz)
+PILOT_ARMS = ""                   # "" = all 7 in priority order; or e.g. "pilot_b pilot_hn4"
+DOWNLOAD_CKPT = True              # also zip + download the checkpoints / candidates listed in CKPT_FILES
+CKPT_DL_MBPS = 5                  # assumed download speed (MB/s): sets how long to wait before the auto-stop
+# 12-05: self-training run (results_1209_*.zip) -> done, off now
+RUN_SELF_TRAIN = False            # runs run_self_train.sh (the submitted script) -> its settings are the ones used:
                                   # 3 rounds, 90% val precision, final rerank depth 30/50/100 picked on val (<= ~10.5 h)
 # needs from the 11-29 run, still on this disk: outputs/ckpt/ft_bert_listwise_neg3_ep8 (round-0 bi-encoder)
 # and outputs/ckpt/rerank_bert/model.pt (cross-encoder that scores every round)
@@ -26,6 +32,7 @@ AUTO_STOP = True                  # stop this notebook at the end (results stay 
 STOP_DELAY = 90                   # seconds between the download and the stop
 
 import os, subprocess, sys, time, zipfile, glob
+RUN_START = time.time()           # the results zip takes only files written after this
 from getpass import getpass
 from pathlib import Path
 
@@ -107,7 +114,7 @@ if missing:
 print("data:", DATA)
 
 # 4) packages (wiped on every stop). torch already comes with conda_pytorch.
-sh(f"{sys.executable} -m pip install -q transformers sentence-transformers scikit-learn")
+sh(f"{sys.executable} -m pip install -q transformers sentence-transformers scikit-learn sentencepiece")
 sh(f"{sys.executable} -c \"import torch, transformers, sentence_transformers as st, numpy; "
    f"print('torch', torch.__version__, '| transformers', transformers.__version__, "
    f"'| sentence-transformers', st.__version__, '| numpy', numpy.__version__)\"")
@@ -135,6 +142,8 @@ for abl in FT_ABLATIONS:
     loss, n_neg = ("listwise", 0) if abl == "inbatch" else (abl, 3)
     name = f"ft_{TAG}_{loss}_neg{n_neg}_ep{FT_EPOCHS}"
     jobs.append((name, f"{ft} --loss {loss} --n_neg {n_neg} --name {name}"))
+if RUN_PILOTS:
+    jobs.append(("run_pilots", f"PYTHON={sys.executable} bash run_pilots.sh {DATA} {PILOT_ARMS}"))
 if RUN_SELF_TRAIN:
     # the same script graders run, so this run and the submitted code cannot drift apart
     jobs.append(("run_self_train", f"PYTHON={sys.executable} bash run_self_train.sh {DATA} {STUDENT_ID}"))
@@ -156,6 +165,12 @@ if RUN_HYBRID and not FT_MAIN and not (REPO / "outputs" / "ckpt" / main_name).ex
 cands = [REPO / "outputs" / "cands" / f"hybrid_{TAG}_{s}.npz" for s in ("train", "val", "test")]
 if RUN_RERANK and not RUN_HYBRID and not all(c.exists() for c in cands):
     raise SystemExit(f"hybrid_{TAG} candidates missing -> set RUN_HYBRID = True")
+if RUN_PILOTS:
+    for s in ("train", "val"):
+        if not (REPO / "outputs" / "cands" / f"hybrid_bert_{s}.npz").exists():
+            raise SystemExit(f"outputs/cands/hybrid_bert_{s}.npz missing -> pilots need the hybrid candidates")
+    if "--clean_text" not in (REPO / "src/rerank.py").read_text():
+        raise SystemExit("src/rerank.py is the old version -> rerun and paste the GitHub token")
 print("jobs:", ", ".join(n for n, _ in jobs))
 
 for name, cmd in jobs:
@@ -164,38 +179,81 @@ for name, cmd in jobs:
     except RuntimeError as e:
         print(f"!! {name} failed, moving on: {e}")
 
-# 6) summary + zip (all runs so far; checkpoints are too big, left out)
+# 6) summary + zips
 print("\n===== validation results =====")
+summary = REPO / "outputs" / "pilot" / "summary.txt"
+if RUN_PILOTS and summary.exists():
+    print(summary.read_text())
 for log in sorted(glob.glob(str(REPO / "outputs" / "logs" / "*.log"))):
+    if os.path.getmtime(log) < RUN_START:
+        continue
     for line in open(log):
         if "[val]" in line or "[self-train]" in line or line.startswith("pseudo labels"):
             print(Path(log).stem, "|", line.strip())
 
-zip_path = ROOT / f"results_{time.strftime('%m%d_%H%M')}.zip"
+# results of THIS run only: files under outputs/ written after the cell started, without model weights
+# and without the hybrid candidates copied into outputs/pilot/ (they are in the checkpoint zip)
+stamp = time.strftime('%m%d_%H%M')
+zip_path = ROOT / f"results_{stamp}.zip"
 with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-    for pattern in ["outputs/submissions/*.csv", "outputs/*_top10.json", "outputs/logs/*",
-                    f"outputs/cands/*{TAG}*.npz", "outputs/cands/st_*_scores.npz", "outputs/pseudo/*.json"]:
-        for f in glob.glob(str(REPO / pattern)):
-            z.write(f, Path(f).relative_to(REPO))
+    for f in sorted((REPO / "outputs").rglob("*")):
+        rel = f.relative_to(REPO)
+        if (f.is_file() and f.stat().st_mtime >= RUN_START and "ckpt" not in rel.parts
+                and f.suffix not in (".pt", ".bin", ".safetensors")
+                and not (rel.parts[:3] == ("outputs", "pilot", "cands") and f.name.startswith("hybrid_"))):
+            z.write(f, rel)
+    if RUN_PILOTS:
+        z.write(REPO / "run_pilots.sh", "run_pilots.sh")   # the exact settings of this run
 print(f"\nsaved {zip_path} ({zip_path.stat().st_size / 1e6:.1f} MB)")
+
+# checkpoints + candidates for later (final run on another account, Google Drive link in the README).
+# Stored without compression: weights do not shrink and deflate would take minutes.
+CKPT_FILES = ["outputs/ckpt/ft_bert_listwise_neg3_ep8",    # round-0 bi-encoder (hybrid retrieval)
+              "outputs/ckpt/rerank_bert",                  # cross-encoder of the 11-29 run
+              "outputs/ckpt/st_final",                     # self-training final cross-encoder (Kaggle 0.73270)
+              "outputs/cands/hybrid_bert_train.npz", "outputs/cands/hybrid_bert_val.npz",
+              "outputs/cands/hybrid_bert_test.npz",
+              "outputs/cands/st_final_val_scores.npz", "outputs/cands/st_final_test_scores.npz",
+              "outputs/pseudo"]
+ckpt_zip = None
+if DOWNLOAD_CKPT:
+    print("checkpoints on this disk:")
+    for d in sorted((REPO / "outputs" / "ckpt").glob("*")):
+        mb = sum(p.stat().st_size for p in d.rglob("*") if p.is_file()) / 1e6
+        print(f"  {d.name:40s} {mb:8.0f} MB{'  (zipped)' if f'outputs/ckpt/{d.name}' in CKPT_FILES else ''}")
+    ckpt_zip = ROOT / f"ckpt_{stamp}.zip"
+    with zipfile.ZipFile(ckpt_zip, "w", zipfile.ZIP_STORED) as z:
+        for item in CKPT_FILES:
+            src = REPO / item
+            if not src.exists():
+                print(f"!! not on this disk, skipped: {item}")
+                continue
+            for f in ([src] if src.is_file() else sorted(p for p in src.rglob("*") if p.is_file())):
+                z.write(f, f.relative_to(REPO))
+    print(f"saved {ckpt_zip} ({ckpt_zip.stat().st_size / 1e6:.1f} MB)")
 
 # 7) download: the browser fetches /files/<zip> from this Jupyter server.
 # Works only while this tab is open; the link below is the manual fallback.
 if AUTO_DOWNLOAD:
     from IPython.display import HTML, Javascript, display
-    rel = zip_path.relative_to(ROOT).as_posix()
-    display(HTML(f'<a href="/files/{rel}" download>click here if the download did not start: {rel}</a>'))
-    display(Javascript(f"""
-        let base = '/';
-        try {{ base = JSON.parse(document.getElementById('jupyter-config-data').textContent).baseUrl || '/'; }} catch (e) {{}}
-        const a = document.createElement('a');
-        a.href = base + 'files/{rel}';
-        a.download = '{zip_path.name}';
-        document.body.appendChild(a); a.click(); a.remove();
-    """))
+    wait = STOP_DELAY
+    for zp in [zip_path] + ([ckpt_zip] if ckpt_zip else []):
+        rel = zp.relative_to(ROOT).as_posix()
+        display(HTML(f'<a href="/files/{rel}" download>click here if the download did not start: {rel}</a>'))
+        display(Javascript(f"""
+            let base = '/';
+            try {{ base = JSON.parse(document.getElementById('jupyter-config-data').textContent).baseUrl || '/'; }} catch (e) {{}}
+            const a = document.createElement('a');
+            a.href = base + 'files/{rel}';
+            a.download = '{zp.name}';
+            document.body.appendChild(a); a.click(); a.remove();
+        """))
+        wait += zp.stat().st_size / 1e6 / CKPT_DL_MBPS
+    # the browser may ask once to "allow multiple downloads": allow it
     if AUTO_STOP:
-        print(f"waiting {STOP_DELAY}s so the download can finish before the stop ...", flush=True)
-        time.sleep(STOP_DELAY)
+        print(f"waiting {wait / 60:.0f} min so the downloads can finish before the stop "
+              f"(assumes {CKPT_DL_MBPS} MB/s; the zips stay in SageMaker/ either way) ...", flush=True)
+        time.sleep(wait)
 
 # 8) stop the instance so it doesn't bill while nobody is looking.
 # If this fails, the 60-min idle auto-stop is the fallback.
