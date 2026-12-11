@@ -10,8 +10,11 @@ TAG = "bert"                      # goes into every output name: dense_bert_*, f
 # 12-11: cross-encoder pilots only (run_pilots.sh: one change at a time vs the same baseline, ~5 h),
 # then a second zip with the checkpoints + candidate files needed later (another account, README link).
 RUN_PILOTS = True                 # runs run_pilots.sh -> outputs/pilot/ (needs outputs/cands/hybrid_bert_*.npz)
-PILOT_ARMS = ""                   # "" = all 7 in priority order; or e.g. "pilot_b pilot_hn4"
-DOWNLOAD_CKPT = True              # also zip + download the checkpoints / candidates listed in CKPT_FILES
+# 12-11 run 1 (results_1211_0258.zip, ckpt_1211_0258.zip): 5 bert arms done; both DeBERTa arms failed at once
+# (sentencepiece's model file needs protobuf runtime >= 7.36.1, the env had 6.33.6; now upgraded and the
+# DeBERTa tokenizer is loaded once before the jobs) -> run 2 = DeBERTa only
+PILOT_ARMS = "pilot_deb pilot_debL"   # "" = all 7 in priority order; or e.g. "pilot_b pilot_hn4"
+DOWNLOAD_CKPT = False             # also zip + download the checkpoints / candidates listed in CKPT_FILES (done in run 1)
 CKPT_DL_MBPS = 5                  # assumed download speed (MB/s): sets how long to wait before the auto-stop
 # 12-05: self-training run (results_1209_*.zip) -> done, off now
 RUN_SELF_TRAIN = False            # runs run_self_train.sh (the submitted script) -> its settings are the ones used:
@@ -114,7 +117,7 @@ if missing:
 print("data:", DATA)
 
 # 4) packages (wiped on every stop). torch already comes with conda_pytorch.
-sh(f"{sys.executable} -m pip install -q transformers sentence-transformers scikit-learn sentencepiece")
+sh(f"{sys.executable} -m pip install -q transformers sentence-transformers scikit-learn sentencepiece 'protobuf>=7.36.1'")
 sh(f"{sys.executable} -c \"import torch, transformers, sentence_transformers as st, numpy; "
    f"print('torch', torch.__version__, '| transformers', transformers.__version__, "
    f"'| sentence-transformers', st.__version__, '| numpy', numpy.__version__)\"")
@@ -165,6 +168,11 @@ if RUN_HYBRID and not FT_MAIN and not (REPO / "outputs" / "ckpt" / main_name).ex
 cands = [REPO / "outputs" / "cands" / f"hybrid_{TAG}_{s}.npz" for s in ("train", "val", "test")]
 if RUN_RERANK and not RUN_HYBRID and not all(c.exists() for c in cands):
     raise SystemExit(f"hybrid_{TAG} candidates missing -> set RUN_HYBRID = True")
+if RUN_PILOTS and (not PILOT_ARMS or "deb" in PILOT_ARMS):
+    # DeBERTa-v3 ships only a sentencepiece model; building its fast tokenizer needs sentencepiece + protobuf,
+    # and without them transformers ends in a misleading "tiktoken is required" error. Check before the jobs.
+    sh(f"{sys.executable} -c \"from transformers import AutoTokenizer; "
+       f"print(type(AutoTokenizer.from_pretrained('microsoft/deberta-v3-base')).__name__)\"")
 if RUN_PILOTS:
     for s in ("train", "val"):
         if not (REPO / "outputs" / "cands" / f"hybrid_bert_{s}.npz").exists():

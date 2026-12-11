@@ -250,3 +250,4 @@ cache/
 
 # result bundles downloaded from SageMaker
 results_*.zip
+ckpt_*.zip
