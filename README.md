@@ -80,6 +80,25 @@ bash run_self_train.sh data                                     # GPU; exact set
 
 `self_train.py` gives confident val/test queries a pseudo label (the rank-1 item, kept only when the cross-encoder alone and the hybrid alone agree on it, its margin over rank 2 reaches the smallest value with >= 90% precision on val, and no more confident query picked the same item), retrains the bi-encoder from `bert-base-uncased` on train + pseudo pairs, rebuilds the hybrid and rescores with the cross-encoder. It repeats up to `--rounds` times, re-picking the pseudo set from scratch each round, and stops when val Recall@10 stops improving. Finally the cross-encoder is retrained on train + the best round's pseudo set, comparing rerank depths 30, 50 and 100 on val. Val queries are treated exactly like test queries, so val Recall@10 reflects the effect on test. Every bi-encoder is listwise with 3 BM25 hard negatives (`--bi_neg 3`). It starts from `outputs/ckpt/ft_bert_listwise_neg3_ep8` (the bi-encoder of the best hybrid) and `outputs/ckpt/rerank_bert/model.pt` (cross-encoder), both made by `run_finetune.sh`; `run_self_train.sh` trains them first if they are missing (same settings, ~4-5 h on one L4). Every round writes `outputs/pseudo/round<r>.json`, its own Kaggle files (`<studentID>_st_r<r>_{bi,hyb,ce}.csv`) and a summary in `outputs/logs/self_train_summary.json`.
 
+### Final pipeline (`run_final.sh`)
+
+```bash
+bash run_final.sh data 2021190616            # GPU, ~9.5 h on one L4 when the hybrid candidates already exist
+DRY_RUN=1 bash run_final.sh data 2021190616  # print the commands only
+```
+
+Steps (each skipped when its output already exists; details at the top of the script):
+
+1. `bi`: bi-encoder `ft_bert_c510` (bert-base-uncased, the 5 reviews packed into chunks of <= 510 tokens, so no review is cut; listwise loss with in-batch + 3 BM25 hard negatives; best of up to 8 epochs on val).
+2. `hyb`: hybrid `0.3 z(BM25) + 0.7 z(bi-encoder)`, top-100 candidates per query (`outputs/cands/hybrid_c510_*.npz`).
+3. `teacher`: cross-encoder trained on train only (review chunks <= 320 tokens + item text, listwise loss over 1 gold + 7 hybrid negatives with 3 from ranks 1-10 and near-duplicate titles skipped, reviews shuffled every time, 3 epochs), reranks the top-30. Fused with `final_fuse.py` -> **`<studentID>_clean.csv`**: uses only the provided training data.
+4. `pseudo`: pseudo labels from the teacher on val + test (`src/pick_pseudo.py`, same rule as `self_train.py`).
+5. `final`: the same cross-encoder recipe on train + pseudo labels, then hubness reduction over the test pool -> **`<studentID>_final.csv`** (also `_final_nohub.csv` and `_final_t2_l0.5.csv`).
+
+Final score in both versions: `z(ce) + w z(hybrid) + 1.0 z(review BM25)` (`w` picked on val; review BM25 = item text with the 5 train reviews appended to each train item, weight picked on the Kaggle public board, see `docs/decision_log.md` D3). The two versions are kept apart because steps 4-5 read the unlabelled test reviews (never a test label).
+
+Quick reproduction (inference only): unzip the checkpoint archive (Google Drive link: added after the final run) into the repository root so that `outputs/ckpt/final_teacher/`, `outputs/ckpt/final_ce/`, `outputs/cands/hybrid_c510_*.npz` and `outputs/pseudo/final_teacher.json` exist, then run the same command. A cross-encoder whose `train_done.json` records the hashes of the current candidates / pseudo labels is not retrained, only re-scored (~1.5 h per model on an L4). Training from scratch on another GPU gives slightly different weights (GPU kernels are not bit-exact even with seed 42), so expect differences around 1 point of Recall@10; the exact submitted files come from the checkpoints. `aws_one_cell.py` prints the package versions of the run.
+
 ### On SageMaker
 
 Packages and `~/.cache` are wiped when the notebook stops, so keep the model cache inside the persistent folder:
@@ -102,7 +121,10 @@ pip install -r requirements.txt
 | `src/rerank.py` | cross-encoder reranking of the hybrid candidates |
 | `src/pseudo_label_analysis.py` | precision / coverage of pseudo labels, calibrated on val |
 | `src/self_train.py` | self-training loop with pseudo labels on val/test reviews |
-| `run_self_train.sh` | self-training with the exact settings of the submitted run (`aws_one_cell.py` calls it) |
+| `run_self_train.sh` | self-training with the exact settings of the 12-09 run (`aws_one_cell.py` calls it) |
+| `run_final.sh` | final pipeline: clean and final versions (`aws_one_cell.py` calls it) |
+| `src/pick_pseudo.py` | pseudo labels from one cross-encoder run (used by `run_final.sh`) |
+| `src/final_fuse.py` | final score fusion, hubness reduction, Kaggle files |
 | `aws_one_cell.py` | optional: runs the same scripts in one SageMaker notebook cell |
 | `docs/eda.md` | EDA findings |
 | `experiments.md` | all runs with validation / Kaggle scores |

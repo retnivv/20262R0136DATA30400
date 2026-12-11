@@ -25,12 +25,14 @@ listwise loss to the pooled scores (at most --max_chunks_train chunks per query 
 --train_shuffle / --drop_review_p: training-time augmentation of the review set (order, one left out).
 --clean_text removes markup from reviews and item text before the CE sees them.
 --tta K averages the CE scores of K review orders at val/test time (test-time augmentation).
+--patience P scores val after every epoch and keeps the best epoch (early stopping after P epochs without gain).
 --micro_q splits each optimizer step into forward/backward passes of that many queries (same
 gradient, less GPU memory).
 """
 import argparse
 import contextlib
 import gc
+import hashlib
 import html
 import json
 import re
@@ -307,13 +309,24 @@ def main(args):
         print(f"cross-encoder {args.init} train={len(train):,} group={args.group} "
               f"negatives from hybrid top-{args.neg_depth}, {steps} steps")
 
+    def save_ckpt():
+        if not args.limit and not args.no_ckpt:
+            ckpt = out / "ckpt" / args.name
+            ckpt.mkdir(parents=True, exist_ok=True)
+            torch.save(model.state_dict(), ckpt / "model.pt")
+            tok.save_pretrained(ckpt)
+
+    # --patience P: val after every epoch (top-min(depths), best w), keep the best epoch, stop after P epochs
+    # without a gain. The learning-rate schedule still spans --epochs, so a run stopped at epoch 2 of 4 is
+    # not the same as a 2-epoch run.
+    best_key, best_ep, best_state, bad = None, -1, None, 0
     for ep in range(args.epochs):
         model.train()
         perm = rng.permutation(len(train))
         t0, run_loss = time.time(), 0.0
         for step, s in enumerate(range(0, len(perm), args.qbs)):
             bi = perm[s:s + args.qbs]
-            qs, its = [], []
+            qs, its, off = [], [], [0]  # off[k]:off[k+1] = pairs of the k-th query (gold first)
             for i in bi:
                 qt = augment(train[i]) if aug_on else qtext[i]
                 if args.neg_top_k:  # k negatives from hybrid ranks 1..neg_top, the rest from neg_top+1..neg_depth
@@ -332,25 +345,28 @@ def main(args):
                 for c in [gold[i], *pick]:
                     qs.append(qt)
                     its.append(itext[c])
+                off.append(len(qs))  # fewer than `group` pairs when --neg_dedup leaves few negatives
             opt.zero_grad()
-            g, loss = len(qs) // len(bi), 0.0
+            loss = 0.0
+            zero1 = torch.zeros(1, dtype=torch.long, device=device)
             if args.query_mode == "chunks":
                 for k in range(len(bi)):  # one query per pass: its items x its chunks
-                    ch = qs[k * g]
+                    ch = qs[off[k]]
                     if len(ch) > args.max_chunks_train:
                         ch = [ch[j] for j in sorted(rng.choice(len(ch), args.max_chunks_train, replace=False))]
-                    items = its[k * g:(k + 1) * g]
+                    items = its[off[k]:off[k + 1]]
                     with amp():
                         logits = model(tokenize([c for _ in items for c in ch], [it for it in items for _ in ch]))
                     pooled = torch.logsumexp(logits.float().view(len(items), len(ch)), dim=1)
-                    part = F.cross_entropy(pooled[None], torch.zeros(1, dtype=torch.long, device=device)) / len(bi)
+                    part = F.cross_entropy(pooled[None], zero1) / len(bi)
                     part.backward()
                     loss += part.detach()
             for m in range(0, len(bi) if args.query_mode != "chunks" else 0, args.micro_q):  # listwise loss per query, so split by query
-                n_q = min(args.micro_q, len(bi) - m)
+                ks = range(m, min(m + args.micro_q, len(bi)))
+                a, b = off[m], off[ks[-1] + 1]
                 with amp():
-                    logits = model(tokenize(qs[m * g:(m + n_q) * g], its[m * g:(m + n_q) * g])).float().view(n_q, -1)
-                part = F.cross_entropy(logits, torch.zeros(n_q, dtype=torch.long, device=device), reduction="sum") / len(bi)
+                    logits = model(tokenize(qs[a:b], its[a:b])).float()
+                part = sum(F.cross_entropy(logits[off[k] - a:off[k + 1] - a][None], zero1) for k in ks) / len(bi)
                 part.backward()
                 loss += part.detach()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -361,18 +377,44 @@ def main(args):
                 print(f"ep {ep + 1} step {step + 1}/{math.ceil(len(perm) / args.qbs)} "
                       f"loss {run_loss / args.log_every:.4f} ({time.time() - t0:.0f}s)", flush=True)
                 run_loss = 0.0
-        if not args.limit and not args.no_ckpt:
-            ckpt = out / "ckpt" / args.name
-            ckpt.mkdir(parents=True, exist_ok=True)
-            torch.save(model.state_dict(), ckpt / "model.pt")
-            tok.save_pretrained(ckpt)
-        if args.eval_every_epoch and ep < args.epochs - 1:
+        if not args.patience:
+            save_ckpt()  # every epoch (a stopped run keeps the last finished epoch)
+        if args.patience or (args.eval_every_epoch and ep < args.epochs - 1):
             free_gpu("before val scoring")  # optimizer state is still needed here
+            d0, full = min(args.depths), args.depth
+            args.depth = d0  # per-epoch check on the shallowest depth only (cheaper)
             idx, ce, hyb = rerank(val, va_c)
-            d0 = min(args.depths)
+            args.depth = full
             print(f"[val] ep {ep + 1} {args.name}  depth {d0}  "
                   f"ce only R@10={recall(ranked(idx, ce, hyb, 0.0, d0), 10):.4f}  "
                   f"ce+hybrid(w=1) R@10={recall(ranked(idx, ce, hyb, 1.0, d0), 10):.4f}", flush=True)
+            if args.patience:
+                key = max((recall(t, 10), recall(t, 1)) for t in (ranked(idx, ce, hyb, w, d0) for w in args.weights))
+                if best_key is None or key > best_key:
+                    best_key, best_ep, bad = key, ep, 0
+                    best_state = {k: v.detach().to("cpu", copy=True) for k, v in model.state_dict().items()}
+                    save_ckpt()  # the best epoch so far is on disk too
+                    print(f"[val] ep {ep + 1} {args.name}  best w: R@10={key[0]:.4f} R@1={key[1]:.4f}  (best so far)",
+                          flush=True)
+                else:
+                    bad += 1
+                    print(f"[val] ep {ep + 1} {args.name}  best w: R@10={key[0]:.4f} R@1={key[1]:.4f}  "
+                          f"(no gain {bad}/{args.patience})", flush=True)
+                    if bad >= args.patience:
+                        break
+    if best_state is not None:
+        model.load_state_dict(best_state)
+        print(f"[val] best epoch {best_ep + 1} {args.name}  R@10={best_key[0]:.4f} (depth {min(args.depths)})",
+              flush=True)
+        del best_state
+    if args.epochs and not args.limit and not args.no_ckpt:
+        # training finished: run_final.sh then only re-scores from this checkpoint (--zero_shot --ckpt_in)
+        # the hashes tell run_final.sh whether this checkpoint was trained on the current candidates / pseudo labels
+        sha1 = lambda f: hashlib.sha1(Path(f).read_bytes()).hexdigest()
+        (out / "ckpt" / args.name / "train_done.json").write_text(json.dumps(
+            {"epochs": args.epochs, "patience": args.patience, "best_epoch": best_ep + 1 if best_key else args.epochs,
+             "cands_sha1": sha1(out / "cands" / f"{args.cands}_train.npz"),
+             "pseudo_sha1": sha1(args.pseudo) if args.pseudo else ""}))
 
     # ---- val: CE alone vs CE + hybrid
     if args.epochs:  # training is over: drop the AdamW state (2 fp32 copies of the weights)
@@ -405,7 +447,9 @@ def main(args):
     if args.skip_test:
         return
 
-    # ---- test
+    # ---- test: only the depth chosen on val is scored (deeper candidates were dropped from the saved
+    # scores anyway; at depth 100 vs 30 this saves ~3 h on an L4 with review chunks)
+    args.depth = bd
     te_c = load_cands("test", test)
     t0 = time.time()
     idx, ce, hyb = rerank(test, te_c, "test")
@@ -462,6 +506,8 @@ if __name__ == "__main__":
     p.add_argument("--ckpt_in", default=None, help="model.pt of a cross-encoder trained earlier by this script")
     p.add_argument("--pseudo", default=None, help="JSON of pseudo-labelled val/test queries (self_train.py)")
     p.add_argument("--eval_every_epoch", action="store_true")
+    p.add_argument("--patience", type=int, default=0,
+                   help="early stopping: val after every epoch, keep the best, stop after this many without gain (0 = off)")
     p.add_argument("--lr", type=float, default=2e-5)
     p.add_argument("--warmup", type=float, default=0.1)
     p.add_argument("--eval_bs", type=int, default=128)

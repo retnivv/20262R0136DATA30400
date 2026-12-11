@@ -11,8 +11,22 @@ TAG = "bert"                      # goes into every output name: dense_bert_*, f
 # then a second zip with the checkpoints + candidate files needed later (another account, README link).
 # 12-11 evening: bi-encoder that reads every review (chunks <= 510 tokens) on the full train set, new hybrid
 # candidates, 2-epoch CE pilots on them (run_bi_c510.sh, ~4-5 h). Laptop comparison: experiments.md.
-RUN_BI_C510 = True                # runs run_bi_c510.sh (the submitted script) with the settings below
-BI_SHUF = False                   # True: also shuffle the review order in bi-encoder training (laptop test decides)
+# 12-11 night: FINAL pipeline (run_final.sh, the submitted script): bi-encoder ft_bert_c510 -> hybrid_c510 top-100
+# -> teacher CE (train only) = clean version (2021190616_clean.csv: no pseudo labels, no hubness)
+# -> pseudo labels -> final CE (train + pseudo) -> fusion + hubness -> 2021190616_final.csv.
+# Steps whose output is already on this disk are skipped (bi + hyb are there on the account of run 3; on a new
+# account upload hybrid_c510_{train,val,test}.npz into SageMaker/ (next to the notebook) first, or the
+# bi-encoder is retrained, ~1.5 h).
+RUN_FINAL = True                  # ~10-16 h on one L4 (two cross-encoders, 3 epochs each; test time grows with depth)
+FINAL_STEPS = "bi hyb teacher pseudo final fuse"
+CE_EPOCHS = 3                     # both cross-encoders, fixed (same schedule for clean and final; pilots used 2)
+DEPTHS = "30 50 100"              # val picks the rerank depth; test is scored at that depth only (30: ~1.3 h,
+                                  # 50: ~2.2 h, 100: ~4.3 h per model). "30" fixes it (val: within noise)
+HUB = "4:0.5 2:0.5"               # hubness settings written as separate files (tau:lam)
+PRIMARY = "4:0.5"                 # copied to 2021190616_final.csv ("none" = no hubness reduction)
+RUN_BI_C510 = False               # run 3 (done, results_1211_1335.zip): runs run_bi_c510.sh with the settings below
+BI_SHUF = False                   # True: also shuffle the review order in bi-encoder training (RUN_FINAL too:
+                                  # -> ft_bert_c510s / hybrid_c510s, retrained ~1.5 h)
 C510_STAGES = "bi hyb ce"         # "bi hyb" = stop after the new candidates (CE pilots on the laptop instead)
 CE_ARMS = "c510_b2 old_b2 c510_shuf2 c510_hn3f2"   # 2-epoch CE pilots, ~35 min each
 RUN_PILOTS = False                # runs run_pilots.sh -> outputs/pilot/ (needs outputs/cands/hybrid_bert_*.npz)
@@ -20,7 +34,7 @@ RUN_PILOTS = False                # runs run_pilots.sh -> outputs/pilot/ (needs 
 # (sentencepiece's model file needs protobuf runtime >= 7.36.1, the env had 6.33.6; now upgraded and the
 # DeBERTa tokenizer is loaded once before the jobs) -> run 2 = DeBERTa only
 PILOT_ARMS = "pilot_deb pilot_debL"   # "" = all 7 in priority order; or e.g. "pilot_b pilot_hn4"
-DOWNLOAD_CKPT = False             # also zip + download the checkpoints / candidates listed in CKPT_FILES (done in run 1)
+DOWNLOAD_CKPT = RUN_FINAL         # also zip + download the checkpoints / candidates listed in CKPT_FILES (done in run 1)
 CKPT_DL_MBPS = 5                  # assumed download speed (MB/s): sets how long to wait before the auto-stop
 # 12-05: self-training run (results_1209_*.zip) -> done, off now
 RUN_SELF_TRAIN = False            # runs run_self_train.sh (the submitted script) -> its settings are the ones used:
@@ -57,7 +71,8 @@ os.environ["PYTHONUNBUFFERED"] = "1"              # child scripts print every li
 def sh(cmd, log=None, show=True):
     print(f"\n$ {cmd if show else '(command hidden)'}", flush=True)
     t0 = time.time()
-    p = subprocess.Popen(cmd, shell=True, cwd=REPO if REPO.exists() else ROOT,
+    # own process group, so the stop button can kill the whole job (shell + python), not only the shell
+    p = subprocess.Popen(cmd, shell=True, cwd=REPO if REPO.exists() else ROOT, start_new_session=True,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     f = open(log, "w", buffering=1) if log else None   # line-buffered: `tail` shows progress live
     try:
@@ -69,7 +84,11 @@ def sh(cmd, log=None, show=True):
                 print(line, end="", flush=True)
     except KeyboardInterrupt:
         # the stop button only interrupts this cell; kill the training process too
-        p.kill()
+        import signal
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         raise
     p.wait()
     if f:
@@ -156,6 +175,9 @@ if RUN_PILOTS:
 if RUN_BI_C510:
     jobs.append(("run_bi_c510", f"PYTHON={sys.executable} BI_SHUF={int(BI_SHUF)} CE_ARMS='{CE_ARMS}' "
                                 f"bash run_bi_c510.sh {DATA} '{C510_STAGES}'"))
+if RUN_FINAL:
+    jobs.append(("run_final", f"PYTHON={sys.executable} BI_SHUF={int(BI_SHUF)} CE_EPOCHS={CE_EPOCHS} HUB='{HUB}' "
+                              f"PRIMARY={PRIMARY} DEPTHS='{DEPTHS}' bash run_final.sh {DATA} {STUDENT_ID} '{FINAL_STEPS}'"))
 if RUN_SELF_TRAIN:
     # the same script graders run, so this run and the submitted code cannot drift apart
     jobs.append(("run_self_train", f"PYTHON={sys.executable} bash run_self_train.sh {DATA} {STUDENT_ID}"))
@@ -187,6 +209,22 @@ if RUN_BI_C510:
         raise SystemExit("src/finetune.py is the old version (no retriever.json) -> rerun and paste the GitHub token")
     if "ce" in C510_STAGES and "old_" in CE_ARMS and not (REPO / "outputs/cands/hybrid_bert_val.npz").exists():
         raise SystemExit("outputs/cands/hybrid_bert_*.npz missing -> the old_b2 arm needs the current candidates")
+if RUN_FINAL:
+    # new account: candidate files uploaded next to this notebook (SageMaker/hybrid_c510_*.npz) are moved into place
+    import shutil
+    (REPO / "outputs/cands").mkdir(parents=True, exist_ok=True)
+    for f in sorted(ROOT.glob("hybrid_c510*_*.npz")):
+        if not (REPO / "outputs/cands" / f.name).exists():
+            shutil.copy2(f, REPO / "outputs/cands" / f.name)
+            print(f"copied uploaded {f.name} -> outputs/cands/")
+    for f in ("src/pick_pseudo.py", "src/final_fuse.py"):
+        if not (REPO / f).exists():
+            raise SystemExit(f"{f} not found -> rerun and paste the GitHub token so the code gets updated")
+    if "train_done" not in (REPO / "src/rerank.py").read_text() or "ce_step" not in (REPO / "run_final.sh").read_text():
+        raise SystemExit("src/rerank.py or run_final.sh is the old version -> rerun and paste the GitHub token")
+    hyb = "hybrid_c510s" if BI_SHUF else "hybrid_c510"
+    if not all((REPO / "outputs/cands" / f"{hyb}_{s}.npz").exists() for s in ("train", "val", "test")):
+        print(f"!! outputs/cands/{hyb}_*.npz not on this disk -> the bi-encoder and the hybrid are trained first (~1.5 h)")
 if RUN_PILOTS:
     for s in ("train", "val"):
         if not (REPO / "outputs" / "cands" / f"hybrid_bert_{s}.npz").exists():
@@ -205,7 +243,9 @@ for name, cmd in jobs:
 print("\n===== validation results =====")
 for flag, summary in ((RUN_PILOTS, REPO / "outputs" / "pilot" / "summary.txt"),
                       (RUN_BI_C510, REPO / "outputs" / "ep2" / "summary.txt"),
-                      (RUN_BI_C510, REPO / "outputs" / "logs" / "cands_compare_c510.txt")):
+                      (RUN_BI_C510, REPO / "outputs" / "logs" / "cands_compare_c510.txt"),
+                      (RUN_FINAL, REPO / "outputs" / "logs" / "clean_fuse.log"),
+                      (RUN_FINAL, REPO / "outputs" / "logs" / "final_fuse.log")):
     if flag and summary.exists() and summary.stat().st_mtime >= RUN_START:
         print(summary.read_text())
 for log in sorted(glob.glob(str(REPO / "outputs" / "logs" / "*.log"))):
@@ -230,6 +270,8 @@ with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(f, rel)
     if RUN_PILOTS:
         z.write(REPO / "run_pilots.sh", "run_pilots.sh")   # the exact settings of this run
+    if RUN_FINAL:
+        z.write(REPO / "run_final.sh", "run_final.sh")
     if RUN_BI_C510:
         z.write(REPO / "run_bi_c510.sh", "run_bi_c510.sh")
         ret = REPO / "outputs/ckpt/ft_bert_c510/retriever.json"
@@ -249,6 +291,11 @@ CKPT_FILES = ["outputs/ckpt/ft_bert_listwise_neg3_ep8",    # round-0 bi-encoder 
               "outputs/ckpt/ft_bert_c510",                 # 12-11 bi-encoder, review chunks <= 510 (if trained)
               "outputs/cands/hybrid_c510_train.npz", "outputs/cands/hybrid_c510_val.npz",
               "outputs/cands/hybrid_c510_test.npz"]
+if RUN_FINAL:   # what the README's quick reproduction needs (Google Drive), not the older runs
+    CKPT_FILES = ["outputs/ckpt/ft_bert_c510", "outputs/ckpt/final_teacher", "outputs/ckpt/final_ce",
+                  "outputs/cands/hybrid_c510_train.npz", "outputs/cands/hybrid_c510_val.npz",
+                  "outputs/cands/hybrid_c510_test.npz", "outputs/pseudo/final_teacher.json"]
+    # (the *_scores.npz files are in the results zip; left out here so that run_final.sh re-scores from the weights)
 ckpt_zip = None
 if DOWNLOAD_CKPT:
     print("checkpoints on this disk:")
