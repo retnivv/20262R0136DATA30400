@@ -201,3 +201,62 @@ Question: test answers can be train items (TA 2026-11-15). How much, and can the
   - The full-feature LTR collapses on Kaggle. On val, "item has memory" almost means "train-split item", and those are never the val answer unless the memory match is strong, so the model learns to push train items down. Its test rank-1 is a train item only 6-9% of the time (0.45-0.50 for the other runs), while many test answers are train items.
   - Even the robust LTR gains +0.07 on the simulation but nothing on Kaggle. The simulation overstates the memory signal by a lot: appending memory gives +0.064 on the simulated val but +0.007 on Kaggle. Likely reason (not verified): the simulated memory reviews come from the same 5-review instance as the query, and reviews sampled together are more alike than two separate review sets of the same item. Conclusion: the split-review simulation cannot be used to tune how much to trust train reviews; Kaggle is the only check, and the memory gain so far is ~+0.007.
 - `dual_softmax_probe.py` (inverted softmax over val + test top-100 lists, against items that many queries score highly): best val R@10 0.7085 at tau 2, lam 0.25 (+0.0085, within noise). Not pursued.
+
+## GPT-4o mini synthetic reviews (2026-12-10, metadata-only prompts, `src/gpt_synth_reviews.py`, `src/probes/synth_review_pilot.py`)
+
+Idea: give every catalog item buyer-style reviews written from its metadata only (no review text in prompts, no review statistics), so all items have "reviews" and the effect can be measured honestly on val. Pilot: 200 val queries (random, seed 42) x their current top-15 candidates = 2,876 items, 60 items per call, 3 reviews per item. Score: current best `z(ce) + 2 z(hyb)` plus `w z(BM25)` within the top-15, compared only over candidates that have synthetic reviews.
+
+| prompt | calls | items covered | short outputs | median words | best "syn only" fusion: R@10 / MRR (base) |
+|---|---|---|---|---|---|
+| v1: 15-60 words | 48 | 2,475 (86%) | 8 calls stopped at ~10 items | 22 | 0.674 / 0.458 (0.663 / 0.452, 181 queries) |
+| v2: 30-80 words, "return all N" | 48 | 2,876 (100%) | 0 | 28 | 0.660 / 0.450 (0.670 / 0.458, 200 queries) |
+
+- Plain item-text BM25 added the same way (control) does not help either (v2: best 0.685 / 0.453). Item text + synthetic reviews: 0.675 / 0.448.
+- The v1 gain (+0.006 MRR, 20 up / 13 down) disappears with full coverage in v2: noise. Synthetic reviews restate the metadata (no new facts); invented use cases are generic. 96% of the strongly negative reviews sit in position 3 (fixed pattern even with "any order" in v2).
+- Decision: no full-catalog generation. GPT calls used: 102 / 1,000 (6 failed 401 attempts counted), logs in `llm_logs/`.
+
+## Cross-encoder truncation by query length (2026-12-11, val, self-training final CE)
+
+| query length (bert tokens) | n | hybrid R@10 | CE alone R@10 | CE - hybrid | CE + hybrid |
+|---|---|---|---|---|---|
+| <= 250 (fits) | 531 | 0.612 | 0.606 | -0.006 | 0.635 |
+| 250-450 | 698 | 0.665 | 0.668 | +0.003 | 0.709 |
+| 450-700 | 421 | 0.686 | 0.663 | -0.024 | 0.734 |
+| > 700 | 350 | 0.706 | 0.606 | **-0.100** | 0.740 |
+
+- Where the val gold sits in the final ranking: R@10 0.700, ranks 11-20 0.082, 21-50 0.112, 51-100 0.045, outside top-100 0.062. Most of the loss is inside the reranked list.
+- Kept by the current CE input (concat, 512, longest_first; deberta tokens): reviews 54%, item 75%; 2 of 5 reviews cut or dropped per query on average. Reviews packed into <= 320-token chunks keep 91% of review tokens (2.03 chunks per query).
+
+## Local GPU A/B of cross-encoder inputs (2026-12-11, RTX 4060 Laptop 8 GB, `src/probes/ce_ab_local.sh` + `ce_ab_local_d.sh`)
+
+Same budget for every arm: first 4,000 train queries, 1 epoch, group 8 (negatives from hybrid top-30), val top-30, no pseudo labels. Speed on this GPU (512 tokens, 32 sequences per step): bert-base 44 seq/s train, 150 seq/s inference; deberta-v3-base 17 / 53; deberta-v3-large does not fit (10.2 GB, 1 seq/s).
+
+| arm | model | query input | CE alone R@10 | CE + hybrid R@10 (w) |
+|---|---|---|---|---|
+| (hybrid only) | | | | 0.6625 |
+| a | bert-base-uncased | concat, 512 cut | 0.6085 | 0.6720 (2) |
+| b | bert-base-uncased | review chunks <= 320 tokens, logsumexp | **0.6505** | **0.6845** (2) |
+| c | deberta-v3-base | concat, 512 cut | loss nan from step 100; stopped (cause: weights loaded as fp16, fixed with `self.float()`) | |
+| d | deberta-v3-base | review chunks, gradient checkpointing | cancelled (same nan expected) | |
+
+By query length (bert tokens; CE alone / CE + hybrid):
+
+| arm | <=450 (n=1229) | 450-700 (n=421) | >700 (n=350) |
+|---|---|---|---|
+| hybrid only | 0.642 | 0.686 | 0.706 |
+| a concat | 0.603 / 0.653 | 0.627 / 0.705 | 0.606 / 0.700 |
+| b chunks | 0.614 / 0.653 | 0.684 / 0.727 | 0.740 / 0.746 |
+
+Chunks fix the long-query loss (CE alone +13.4 points on >700 tokens) and help overall (+4.1 CE alone, +1.2 with hybrid). Val scoring after training was very slow (GPU memory 7.9/8 GB, spill suspected); arm c took over 2 h to score 48k pairs.
+
+### Test-time augmentation on arm b (2026-12-11, `src/probes/tta_local.sh`, stopped after 2 orders: laptop on battery)
+
+No retraining; the arm-b model scores val top-30 with the reviews in another seeded order per query (pass 0 = original order, reproduces arm b exactly).
+
+| CE scores | CE alone R@10 | CE + hybrid R@10 (w) |
+|---|---|---|
+| order 0 (= arm b) | 0.6505 | 0.6845 (2) |
+| order 1 | 0.6430 | 0.6875 (2) |
+| mean of orders 0-1 | 0.6555 | 0.6890 (1) |
+
+The CE top-1 changes for 29.8% of queries between the two orders, so the model is order-sensitive; averaging two orders adds +0.3 to +0.5 points, close to the noise level of 2,000 queries. One scoring pass took 693-829 s on the laptop GPU after the memory fix.
