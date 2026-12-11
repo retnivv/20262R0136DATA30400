@@ -27,15 +27,17 @@ def hits(idx, s):
 
 print("R@10 on val top-30 (n=2000); 'CE' = cross-encoder alone, '+hyb' = z(ce) + w z(hybrid), best w of 0.5/1/2")
 print(f"{'run':28s} {'CE':>6s} {'+hyb':>6s}  " + "  ".join(f"{b[2]:>14s}" for b in buckets))
-hyb_done = False
+last_idx = None
 for n in names:
     d = np.load(f"{AB}/cands/{n}_val_scores.npz")
     idx, ce, hyb = d["idx"][:, :30], d["ce"][:, :30], d["hyb"][:, :30]
-    if not hyb_done:
+    if last_idx is None or idx.shape != last_idx.shape or (idx != last_idx).any():
+        # a new candidate list (arms may use different hybrids): its own "no CE" row
         h = hits(idx, hyb)
-        print(f"{'hybrid only (no CE)':28s} {'':>6s} {h.mean():6.3f}  " +
+        label = "hybrid only (no CE)" if last_idx is None else f"hybrid only, cands of {n}"
+        print(f"{label[:28]:28s} {'':>6s} {h.mean():6.3f}  " +
               "  ".join(f"{h[(L > lo) & (L <= hi)].mean():14.3f}" for lo, hi, _ in buckets))
-        hyb_done = True
+        last_idx = idx
     c = hits(idx, ce)
     fused = max((hits(idx, z(ce) + w * z(hyb)) for w in (0.5, 1.0, 2.0)), key=lambda x: x.mean())
     print(f"{n:28s} {c.mean():6.3f} {fused.mean():6.3f}  " +

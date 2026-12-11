@@ -9,7 +9,13 @@ MODEL = "bert-base-uncased"       # BookCorpus + English Wikipedia, MLM + NSP on
 TAG = "bert"                      # goes into every output name: dense_bert_*, ft_bert_*, hybrid_bert, rerank_bert
 # 12-11: cross-encoder pilots only (run_pilots.sh: one change at a time vs the same baseline, ~5 h),
 # then a second zip with the checkpoints + candidate files needed later (another account, README link).
-RUN_PILOTS = True                 # runs run_pilots.sh -> outputs/pilot/ (needs outputs/cands/hybrid_bert_*.npz)
+# 12-11 evening: bi-encoder that reads every review (chunks <= 510 tokens) on the full train set, new hybrid
+# candidates, 2-epoch CE pilots on them (run_bi_c510.sh, ~4-5 h). Laptop comparison: experiments.md.
+RUN_BI_C510 = True                # runs run_bi_c510.sh (the submitted script) with the settings below
+BI_SHUF = False                   # True: also shuffle the review order in bi-encoder training (laptop test decides)
+C510_STAGES = "bi hyb ce"         # "bi hyb" = stop after the new candidates (CE pilots on the laptop instead)
+CE_ARMS = "c510_b2 old_b2 c510_shuf2 c510_hn3f2"   # 2-epoch CE pilots, ~35 min each
+RUN_PILOTS = False                # runs run_pilots.sh -> outputs/pilot/ (needs outputs/cands/hybrid_bert_*.npz)
 # 12-11 run 1 (results_1211_0258.zip, ckpt_1211_0258.zip): 5 bert arms done; both DeBERTa arms failed at once
 # (sentencepiece's model file needs protobuf runtime >= 7.36.1, the env had 6.33.6; now upgraded and the
 # DeBERTa tokenizer is loaded once before the jobs) -> run 2 = DeBERTa only
@@ -147,6 +153,9 @@ for abl in FT_ABLATIONS:
     jobs.append((name, f"{ft} --loss {loss} --n_neg {n_neg} --name {name}"))
 if RUN_PILOTS:
     jobs.append(("run_pilots", f"PYTHON={sys.executable} bash run_pilots.sh {DATA} {PILOT_ARMS}"))
+if RUN_BI_C510:
+    jobs.append(("run_bi_c510", f"PYTHON={sys.executable} BI_SHUF={int(BI_SHUF)} CE_ARMS='{CE_ARMS}' "
+                                f"bash run_bi_c510.sh {DATA} '{C510_STAGES}'"))
 if RUN_SELF_TRAIN:
     # the same script graders run, so this run and the submitted code cannot drift apart
     jobs.append(("run_self_train", f"PYTHON={sys.executable} bash run_self_train.sh {DATA} {STUDENT_ID}"))
@@ -173,6 +182,11 @@ if RUN_PILOTS and (not PILOT_ARMS or "deb" in PILOT_ARMS):
     # and without them transformers ends in a misleading "tiktoken is required" error. Check before the jobs.
     sh(f"{sys.executable} -c \"from transformers import AutoTokenizer; "
        f"print(type(AutoTokenizer.from_pretrained('microsoft/deberta-v3-base')).__name__)\"")
+if RUN_BI_C510:
+    if "RETRIEVER_KEYS" not in (REPO / "src/finetune.py").read_text():
+        raise SystemExit("src/finetune.py is the old version (no retriever.json) -> rerun and paste the GitHub token")
+    if "ce" in C510_STAGES and "old_" in CE_ARMS and not (REPO / "outputs/cands/hybrid_bert_val.npz").exists():
+        raise SystemExit("outputs/cands/hybrid_bert_*.npz missing -> the old_b2 arm needs the current candidates")
 if RUN_PILOTS:
     for s in ("train", "val"):
         if not (REPO / "outputs" / "cands" / f"hybrid_bert_{s}.npz").exists():
@@ -189,18 +203,21 @@ for name, cmd in jobs:
 
 # 6) summary + zips
 print("\n===== validation results =====")
-summary = REPO / "outputs" / "pilot" / "summary.txt"
-if RUN_PILOTS and summary.exists():
-    print(summary.read_text())
+for flag, summary in ((RUN_PILOTS, REPO / "outputs" / "pilot" / "summary.txt"),
+                      (RUN_BI_C510, REPO / "outputs" / "ep2" / "summary.txt"),
+                      (RUN_BI_C510, REPO / "outputs" / "logs" / "cands_compare_c510.txt")):
+    if flag and summary.exists() and summary.stat().st_mtime >= RUN_START:
+        print(summary.read_text())
 for log in sorted(glob.glob(str(REPO / "outputs" / "logs" / "*.log"))):
     if os.path.getmtime(log) < RUN_START:
         continue
     for line in open(log):
-        if "[val]" in line or "[self-train]" in line or line.startswith("pseudo labels"):
+        if ("[val]" in line or "[val-recall]" in line or "[self-train]" in line
+                or line.startswith("pseudo labels")):
             print(Path(log).stem, "|", line.strip())
 
 # results of THIS run only: files under outputs/ written after the cell started, without model weights
-# and without the hybrid candidates copied into outputs/pilot/ (they are in the checkpoint zip)
+# and without the hybrid candidates copied into outputs/pilot/ or outputs/ep2/ (copies of outputs/cands/)
 stamp = time.strftime('%m%d_%H%M')
 zip_path = ROOT / f"results_{stamp}.zip"
 with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -208,10 +225,16 @@ with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         rel = f.relative_to(REPO)
         if (f.is_file() and f.stat().st_mtime >= RUN_START and "ckpt" not in rel.parts
                 and f.suffix not in (".pt", ".bin", ".safetensors")
-                and not (rel.parts[:3] == ("outputs", "pilot", "cands") and f.name.startswith("hybrid_"))):
+                and not (rel.parts[-2] == "cands" and rel.parts[:2] != ("outputs", "cands")
+                         and f.name.startswith("hybrid_"))):
             z.write(f, rel)
     if RUN_PILOTS:
         z.write(REPO / "run_pilots.sh", "run_pilots.sh")   # the exact settings of this run
+    if RUN_BI_C510:
+        z.write(REPO / "run_bi_c510.sh", "run_bi_c510.sh")
+        ret = REPO / "outputs/ckpt/ft_bert_c510/retriever.json"
+        if ret.exists():
+            z.write(ret, ret.relative_to(REPO))
 print(f"\nsaved {zip_path} ({zip_path.stat().st_size / 1e6:.1f} MB)")
 
 # checkpoints + candidates for later (final run on another account, Google Drive link in the README).
@@ -222,7 +245,10 @@ CKPT_FILES = ["outputs/ckpt/ft_bert_listwise_neg3_ep8",    # round-0 bi-encoder 
               "outputs/cands/hybrid_bert_train.npz", "outputs/cands/hybrid_bert_val.npz",
               "outputs/cands/hybrid_bert_test.npz",
               "outputs/cands/st_final_val_scores.npz", "outputs/cands/st_final_test_scores.npz",
-              "outputs/pseudo"]
+              "outputs/pseudo",
+              "outputs/ckpt/ft_bert_c510",                 # 12-11 bi-encoder, review chunks <= 510 (if trained)
+              "outputs/cands/hybrid_c510_train.npz", "outputs/cands/hybrid_c510_val.npz",
+              "outputs/cands/hybrid_c510_test.npz"]
 ckpt_zip = None
 if DOWNLOAD_CKPT:
     print("checkpoints on this disk:")
