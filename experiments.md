@@ -260,3 +260,26 @@ No retraining; the arm-b model scores val top-30 with the reviews in another see
 | mean of orders 0-1 | 0.6555 | 0.6890 (1) |
 
 The CE top-1 changes for 29.8% of queries between the two orders, so the model is order-sensitive; averaging two orders adds +0.3 to +0.5 points, close to the noise level of 2,000 queries. One scoring pass took 693-829 s on the laptop GPU after the memory fix.
+
+### AWS pilots (2026-12-11, `run_pilots.sh`, L4; first 4,000 train queries, 1 epoch, review chunks <= 320, val top-30)
+
+| arm | change vs pilot_b | CE alone R@10 | CE + hybrid R@10 (w) | R@1 |
+|---|---|---|---|---|
+| (hybrid only) | | | 0.6625 | 0.309 |
+| pilot_b | baseline (same settings as local arm b) | 0.6605 | 0.6945 (1) | 0.354 |
+| pilot_hn4 | 4 of 7 negatives from hybrid ranks 1-10 | 0.6415 | 0.6890 (1) | 0.349 |
+| pilot_shuf | review order shuffled, one review dropped with p 0.3 | 0.6515 | 0.6915 (1) | 0.353 |
+| pilot_clean | markup removed (<br />, [[VIDEOID]], URLs, entities; [[ASIN]] -> name) | 0.662 | 0.694 | |
+| pilot_deb | microsoft/deberta-v3-base instead of bert-base (run 2, `results_1211_0457.zip`) | 0.6355 | 0.6890 (2) | 0.350 |
+
+Run-to-run noise: local arm b and pilot_b share every setting except GPU and eval batch size and differ by 1.0 point, so differences under ~1 point are not resolved at this scale. Harder negatives hurt the CE alone by 1.9 points (rejected); shuffle/drop and text cleaning show no gain (not adopted for now).
+
+TTA on pilot_b (4 review orders): single orders give CE + hybrid 0.6920-0.6965; the mean of 2 / 3 / 4 orders gives 0.6890 / 0.6950 / 0.6955, CE alone 0.6635 / 0.6690 / 0.6715 (vs 0.6605). Averaging helps the CE alone (+1.1) but not the fused score, at 4x the scoring time: not used. The CE top-1 changes for 29-32% of queries between orders.
+By query length (CE alone / CE + hybrid), pilot_b: <=450 0.620/0.660, 450-700 0.694/0.729, >700 0.763/0.774 (hybrid alone 0.642 / 0.686 / 0.706).
+Both DeBERTa arms failed at start: protobuf runtime 6.33.6 on SageMaker is older than the 7.36.1 gencode of sentencepiece's model file, so transformers fell back to a tiktoken reader and stopped. Fixed in the cell (protobuf >= 7.36.1, tokenizer loaded before the jobs).
+
+Run 2 (2026-12-11 12:41-14:05 KST, `results_1211_0457.zip`): pilot_deb only; pilot_debL was stopped right after loading (decided from the deb loss curve, see decision log D12).
+- pilot_deb train loss stayed at ln 8 = 2.08 (chance for a group of 8) for 500 of the 1,000 steps, then fell fast: 1.93 / 1.68 / 1.63 / 1.58 / 1.63 at steps 600-1000 (bert-base 1.68 / 1.53 / 1.59 / 1.46 / 1.66). bert started falling from step 100.
+- Val: CE alone 0.6355 (bert 0.6605, -2.5), CE + hybrid 0.6890 (bert 0.6945, -0.55), CE-alone R@1 0.272 (bert 0.3085). By length, CE alone / CE + hybrid: <=450 0.608/0.662, 450-700 0.653/0.727, >700 0.711/0.740 (bert 0.620/0.660, 0.694/0.729, 0.763/0.774). The gap is largest on long queries (CE alone -5.2 on >700).
+- Speed on L4: 2.8 s/step training (bert 0.79, 3.5x), val scoring 119k pairs in ~29 min.
+
