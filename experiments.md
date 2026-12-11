@@ -284,6 +284,22 @@ Run 2 (2026-12-11 12:41-14:05 KST, `results_1211_0457.zip`): pilot_deb only; pil
 - Val: CE alone 0.6355 (bert 0.6605, -2.5), CE + hybrid 0.6890 (bert 0.6945, -0.55), CE-alone R@1 0.272 (bert 0.3085). By length, CE alone / CE + hybrid: <=450 0.608/0.662, 450-700 0.653/0.727, >700 0.711/0.740 (bert 0.620/0.660, 0.694/0.729, 0.763/0.774). The gap is largest on long queries (CE alone -5.2 on >700).
 - Speed on L4: 2.8 s/step training (bert 0.79, 3.5x), val scoring 119k pairs in ~29 min.
 
+Run 3 (2026-12-11 18:50-22:35 KST, `run_bi_c510.sh`, `results_1211_1335.zip`): bi-encoder `ft_bert_c510` (review chunks <= 510, full train; best epoch 2 of 4, dense val R@10 0.477 / **0.5325** / 0.5265 / 0.5065, early stop), its hybrid `hybrid_c510` (a=0.3), then 2-epoch CE pilots (first 4,000 train queries, chunks <= 320, val top-30, 34 min each on L4).
+
+| run | candidates | change | CE alone | CE + hybrid (w) | <=450 / 450-700 / >700 (CE + hybrid) |
+|---|---|---|---|---|---|
+| (hybrid only) | hybrid_bert | | | 0.6625 | 0.642 / 0.686 / 0.706 |
+| (hybrid only) | hybrid_c510 | | | 0.6640 | 0.634 / 0.705 / 0.720 |
+| ep2_old_b2 | hybrid_bert | baseline | 0.6600 | 0.6970 (0.5) | 0.664 / 0.736 / 0.766 |
+| ep2_c510_b2 | hybrid_c510 | baseline | 0.6555 | 0.6965 (1) | 0.657 / 0.734 / 0.791 |
+| ep2_c510_shuf2 | hybrid_c510 | review order shuffled every time | 0.6555 | 0.6970 (1) | 0.658 / 0.743 / 0.777 |
+| ep2_c510_hn3f2 | hybrid_c510 | 3 of 7 negatives from ranks 1-10, near-duplicate titles (Jaccard >= 0.5) skipped | **0.6660** | **0.7025** (1) | 0.671 / 0.722 / 0.789 |
+
+Candidates (val R@1 / 10 / 30 / 50 / 100): hybrid_bert 0.3090 / 0.6625 / 0.8115 / 0.8725 / 0.9380, hybrid_c510 0.3000 / 0.6640 / 0.8190 / 0.8815 / 0.9355.
+- New vs old candidates: same end to end (0.6965 vs 0.6970). The new ones help queries over 700 tokens (+2.5 after the CE) and lose 0.7 on queries up to 450 tokens. Kept for design reasons (no review is cut anywhere), decision log D10.
+- Shuffling at 2 epochs: no change (0.6970 vs 0.6965); CE-alone R@1 0.328 vs 0.310.
+- Harder negatives with near-duplicates skipped: +1.05 CE alone, +0.6 fused, at the noise limit. Without the duplicate filter (pilot_hn4, 4 of 7 from ranks 1-10) the CE alone lost 1.9.
+
 ## Bi-encoder query modes (2026-12-11, laptop RTX 4060, `src/probes/biencoder_local.sh`, `outputs/bi/`)
 
 Same budget for every arm: bert-base-uncased, first 4,000 train queries, 3 epochs, batch 32, listwise loss with in-batch + 3 BM25 hard negatives, item text 256 tokens, val n=2000. Hybrid = a z(BM25 k1=3 b=1) + (1-a) z(dense), best a shown (0.3 for all four). 18-24 min per arm.

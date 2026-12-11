@@ -42,6 +42,8 @@
 | F29 | bi-encoder 큰 묶음(`chunks_c510`) | dense는 가장 좋음(R@100 +2.4), 하이브리드는 ±0.3%p | 추정 | 3 ablation |
 | F30 | 후보 단계에 train 리뷰 매칭 추가 (실행 전 상한 분석으로 기각) | 최대 +0.4%p | 확인 (상한) | 3 ablation / 분석 방법 |
 | F31 | bi-encoder BM25 오답 빼기(`_inb`), 순서 섞기(`_shuf`) | inb: dense 최고인데 하이브리드 R@30 −4.5%p / shuf: 변화 없음 | 확인 (구조) | 2 Training (hard negative의 역할) |
+| F32 | 리뷰를 자르지 않는 bi-encoder(`ft_bert_c510`) 전체 학습 → CE까지 | dense +1.35%p, 최종 R@10 0.6965 vs 0.6970 (같음) | 추정 | 3 ablation (설계 선택 근거) |
+| F33 | CE 리뷰 순서 섞기 (2 epoch, 빼기 없음) | 최종 +0.05%p, CE 혼자 0 | 추정 | 2 Training (augmentation) |
 
 ---
 
@@ -155,6 +157,7 @@
   - 가설 2 "짧은 학습(1 epoch)에서 어려운 문제만 많이 보면 쉬운 후보 구분을 덜 배움": 검증 안 함. 2 epoch + 중복 제외(`--neg_dedup 0.5`) + 3개로 완화해 재시험 예정(D12).
 - 참고: train 후보는 검색 모델이 학습한 query라 val보다 쉽다(R@1 0.419 vs 0.309). 학습 때의 "어려운 오답"이 val의 어려운 오답과 성격이 다를 수 있다(추정).
 
+- **추가 (2026-12-11 AWS 3차)**: 상위 1~10등 오답을 3개로 줄이고 제목이 정답과 절반 이상 겹치는 후보를 오답에서 빼자(`hn3f2`, 2 epoch) CE 혼자 +1.05%p, 최종 +0.6%p(0.7025 vs 0.6965)로 방향이 바뀌었다. 잡음 경계라 확인은 아니지만, 변형 상품이 "가짜 오답"이 된다는 추정과 맞는다.
 ### F19. CE 리뷰 순서 섞기·빼기 — 원인 추정
 - 결과(1 epoch): CE 혼자 −0.9%p, 최종 −0.3%p. 잡음 범위.
 - 원인(추정): 1 epoch에서는 각 query를 한 번만 보므로 "여러 순서로 보여 주기"가 되지 못하고, 빼기는 정보만 줄인다. 2 epoch로 재시험 예정.
@@ -281,6 +284,28 @@
 - 원인(구조로 확인): BM25 오답은 "BM25가 헷갈리는 상품"을 dense가 구별하도록 가르친다. 그래서 dense가 BM25와 다른 실수를 하게 되고, 섞었을 때 서로 보완된다. BM25 오답을 빼면 dense 자체는 더 좋아지지만 BM25가 이미 찾는 것을 같이 찾게 되어, 섞어도 얻는 게 적다. 11-29 전체 학습에서 in-batch 모델이 val dense는 더 좋았던 것(0.5555 vs 0.5190)과 같은 현상이다. 그때는 하이브리드로 비교하지 않아서 몰랐다.
 - 교훈: 하이브리드의 한 부품은 혼자 점수가 아니라 다른 부품과의 보완성으로 골라야 한다.
 - 보고서: "Dropping the BM25 hard negatives gave the best dense retriever (R@100 0.835 vs 0.814) but the worst hybrid (R@30 0.740 vs 0.785): hard negatives mined from BM25 teach the dense model to separate exactly the items BM25 confuses, which is what makes the two complementary."
+
+### F32. 리뷰를 자르지 않는 bi-encoder는 최종 점수를 바꾸지 않는다 (2026-12-11, AWS) — 그래도 채택
+- 시도: bi-encoder를 리뷰 묶음 ≤510(`chunks`, `--c_budget 510`)으로 train 전체 학습(`ft_bert_c510`, `run_bi_c510.sh`). 예전 모델은 리뷰 5개를 이어 붙여 384 token에서 잘랐다.
+- 결과(val 2,000):
+  - dense R@10: 0.5325 (예전 0.519, +1.35%p). 다만 epoch 2에서 정점 후 하락(0.5265, 0.5065)해 조기 종료.
+  - 하이브리드 R@1/10/30/50/100: 0.300/0.664/0.819/0.8815/0.9355 vs 예전 0.309/0.6625/0.8115/0.8725/0.938.
+  - 같은 CE(2 epoch, train 4,000, top-30) 뒤 최고 R@10: **0.6965 (새) vs 0.6970 (예전)**. CE 혼자 0.6555 vs 0.6600.
+- 원인(추정, 따로 검증 안 함):
+  1. CE가 이미 리뷰를 묶음으로 나눠 뒤쪽 리뷰까지 읽는다. bi-encoder가 뒤쪽 리뷰를 더 읽어도 최종 순위를 정하는 CE에는 새 정보가 없다.
+  2. 후보 단계 이득이 작다(R@30 +0.75%p). CE가 그중 일부만 top-10으로 올린다.
+  3. 하이브리드의 BM25(30%)는 원래 리뷰를 자르지 않는다. dense 이득이 BM25와 섞일 때 사라지는 패턴(F27~F29)이 최종 점수까지 이어졌다.
+- 결정: 정확도가 같으므로 bi-encoder와 CE 모두 리뷰를 자르지 않는 일관된 설계로 채택(사용자 결정, D10). 성능 향상으로 쓰지 않는다.
+- 보고서: "A bi-encoder that reads every review (chunks of up to 510 tokens) improved dense recall (R@10 0.533 vs 0.519) but left the final accuracy unchanged after reranking (0.6965 vs 0.6970 in a 2-epoch pilot): the cross-encoder already reads all reviews and BM25 never truncates them. We keep it because it makes the whole pipeline truncation-free at equal accuracy."
+
+### F33. CE 리뷰 순서 섞기는 2 epoch에서도 효과가 없다 (2026-12-11, AWS)
+- 시도: F19(1 epoch, 섞기 + 빼기)에서 "query를 한 번만 보면 섞기가 의미 없다"는 추정에 따라, 2 epoch·섞기만(빼기 없음)으로 다시 비교(`ep2_c510_shuf2` vs `ep2_c510_b2`, 같은 후보 `hybrid_c510`).
+- 결과: CE 혼자 R@10 0.6555 vs 0.6555, CE+하이브리드 0.6970 vs 0.6965. CE 혼자 R@1만 0.328 vs 0.310(+1.8%p, 채점 지표 아님).
+- 원인(추정, 검증 안 함):
+  1. 2 epoch에서도 과적합이 아직 없다. 학습 loss는 1.24~1.31에서 멈췄고, 같은 query를 두 번 보는 정도로는 "다른 순서로 보여 주기"의 정규화 효과가 필요 없다.
+  2. 리뷰 묶음 입력은 이미 리뷰를 거의 다 읽는다(약 91%). 이어붙이기와 달리 순서를 바꿔도 새로 보이는 리뷰가 거의 없다.
+- 남은 가설(사용자 제안): epoch을 늘려 과적합이 생기면 섞기가 효과를 낼 수 있다. bi-encoder 전체 학습은 epoch 2 이후 val이 떨어졌다(0.5325 → 0.5065). CE 4 epoch 비교로 확인할 수 있다.
+- 보고서: "Shuffling the review order did not help the cross-encoder at 1 or 2 epochs (0.6970 vs 0.6965): with review chunks almost every review is already read, and two passes over 4,000 queries do not overfit yet."
 
 ---
 
