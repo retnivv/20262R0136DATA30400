@@ -14,6 +14,10 @@
 #   <mode>_p512    optional: the same mode with the item text cut at 512 tokens instead of 256
 #                  (catalog, bert tokens: 54% of items exceed 254 tokens, 70.5% of item tokens kept;
 #                  at 510, 10.6% exceed and 94.5% are kept). Combines with _aug: chunks_aug_p512.
+#   <mode>_shuf    review order shuffled every time, nothing dropped (chunks: also changes which reviews share a chunk)
+#   <mode>_inb     in-batch negatives only (no BM25 hard negatives; the 11-29 full run was better on val that way)
+#   <mode>_q512    concat only: the joined reviews cut at 512 instead of 384 tokens (47% -> 31% of queries cut)
+#   <mode>_c510    chunks only: chunks of <= 510 tokens, so a query up to 510 tokens is one chunk (= concat 512)
 # Reported after training: val R@1/10/30/50/100 of the dense model alone and fused with BM25
 # (a z(bm25) + (1-a) z(dense), a in 0.2-0.5), the way hybrid.py builds the candidates.
 # Keeps Windows and the display awake, stops the job if the GPU stays at >= 93 C for 3 minutes.
@@ -54,15 +58,21 @@ COMMON="--data_dir ../data --out_dir ../$OUT --model bert-base-uncased --loss li
         --q_max_len 384 --r_max_len 256 --c_budget 320 --p_max_len 256"
 for arm in $ARMS; do
   name=bi_$arm
-  mode=${arm%_p512}
-  PLEN=""
-  [ "$mode" != "$arm" ] && PLEN="--p_max_len 512"
-  base=$mode
-  mode=${mode%_aug}
-  AUG=""
-  [ "$mode" != "$base" ] && AUG="--train_shuffle --drop_review_p 0.3"
+  # suffixes, any order: _aug (shuffle + drop 0.3), _shuf (shuffle only), _p512 (item 512), _q512 (concat query 512), _c510 (chunks of 510)
+  mode=$arm; EXTRA=""
+  while true; do
+    case $mode in
+      *_aug)  EXTRA="$EXTRA --train_shuffle --drop_review_p 0.3"; mode=${mode%_aug} ;;
+      *_shuf) EXTRA="$EXTRA --train_shuffle"; mode=${mode%_shuf} ;;
+      *_inb)  EXTRA="$EXTRA --n_neg 0"; mode=${mode%_inb} ;;
+      *_p512) EXTRA="$EXTRA --p_max_len 512"; mode=${mode%_p512} ;;
+      *_q512) EXTRA="$EXTRA --q_max_len 512"; mode=${mode%_q512} ;;
+      *_c510) EXTRA="$EXTRA --c_budget 510"; mode=${mode%_c510} ;;
+      *) break ;;
+    esac
+  done
   echo "$(date '+%H:%M:%S') start $name"
-  (cd src && "$PY" finetune.py $COMMON --query_mode $mode $AUG $PLEN --name $name) > $OUT/logs/$name.log 2>&1
+  (cd src && "$PY" finetune.py $COMMON --query_mode $mode $EXTRA --name $name) > $OUT/logs/$name.log 2>&1
   echo "$(date '+%H:%M:%S') end $name (exit $?)"
   grep -E "^\[val-recall\]" $OUT/logs/$name.log | grep -E "dense only|a=0.3"
 done
