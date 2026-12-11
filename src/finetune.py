@@ -7,6 +7,16 @@ Three ranking losses share the same batches so they can be compared directly:
 Negatives = other gold items in the batch + `n_neg` hard negatives: top ranked wrong items
 of BM25 (--neg_source bm25, default) or of the untrained model itself (--neg_source model).
 Plain BERT cannot search before training, so its own top items are close to random.
+
+Query modes (how the 5 reviews become the query side):
+  concat      : reviews joined into one text, cut at --q_max_len (the original setting; long queries lose reviews)
+  mean        : every review encoded alone (--r_max_len), the review vectors averaged. With cosine scores this
+                ranks items like "search with every review, add up the scores".
+  review_lse  : every review encoded alone; per-review scores pooled with a soft max,
+                tau * logsumexp(s_r / tau) - tau * log(n): one clearly matching review can carry the query
+  chunks      : whole reviews packed into chunks of <= --c_budget tokens (as the cross-encoder does), one vector
+                per chunk, chunk scores pooled like review_lse
+The pooled score stays on the cosine scale, so every loss below works unchanged.
 """
 import argparse
 import contextlib
@@ -58,20 +68,65 @@ class Retriever:
     def item_texts(self, items):
         return [self.pp + item_text(it) for it in items]
 
-    def query_texts(self, queries):
-        if self.args.query_mode == "concat":
-            return [self.qp + " ".join(r["text"] for r in q["reviews"]) for q in queries], self.args.q_max_len
-        return [self.qp + r["text"] for q in queries for r in q["reviews"]], self.args.r_max_len
+    def multi(self):
+        return self.args.query_mode in ("review_lse", "chunks")
 
-    def pool_queries(self, emb, n_query):
+    def pack(self, q):
+        # whole reviews into chunks of <= c_budget tokens (a longer review is cut)
+        chunks, cur, n = [], [], 0
+        for r in q["reviews"]:
+            t = self.tok.tokenize(r["text"])[:self.args.c_budget]
+            if cur and n + len(t) > self.args.c_budget:
+                chunks.append(" ".join(cur)); cur, n = [], 0
+            if t:
+                cur.append(self.tok.convert_tokens_to_string(t)); n += len(t)
+        if cur or not chunks:
+            chunks.append(" ".join(cur))
+        return chunks
+
+    def query_texts(self, queries):
+        """texts to encode, the query each text belongs to, max length"""
+        m = self.args.query_mode
+        if m == "concat":
+            return ([self.qp + " ".join(r["text"] for r in q["reviews"]) for q in queries],
+                    np.arange(len(queries)), self.args.q_max_len)
+        if m == "chunks":
+            units = [self.pack(q) for q in queries]
+            max_len = self.args.c_budget + 2
+        else:
+            units = [[r["text"] for r in q["reviews"]] for q in queries]
+            max_len = self.args.r_max_len
+        owner = np.repeat(np.arange(len(queries)), [len(u) for u in units])
+        return [self.qp + t for u in units for t in u], owner, max_len
+
+    def pool_queries(self, emb, owner, n_query):
+        """concat / mean: one vector per query. review_lse / chunks: (unit vectors, owner) for pooled scoring."""
         if self.args.query_mode == "concat":
             return emb
-        return F.normalize(emb.view(n_query, 5, -1).mean(1), dim=-1)
+        if self.args.query_mode == "mean":
+            own = torch.as_tensor(owner, device=emb.device)
+            summed = torch.zeros(n_query, emb.size(1), device=emb.device, dtype=emb.dtype).index_add_(0, own, emb)
+            return F.normalize(summed, dim=-1)
+        return emb, owner
+
+    def scores(self, qrep, d):
+        """(n_query, n_doc) scores on the cosine scale."""
+        if not self.multi():
+            return qrep @ d.T
+        u, owner = qrep
+        su = (u @ d.T).float() / self.args.tau                                     # (n_unit, n_doc)
+        own = torch.as_tensor(owner, device=su.device)
+        n_q, n_u = int(owner.max()) + 1, int(np.bincount(owner).max())
+        slot = torch.as_tensor(np.concatenate([np.arange(c) for c in np.bincount(owner)]), device=su.device)
+        pad = torch.full((n_q, n_u, su.size(1)), float("-inf"), device=su.device)
+        pad[own, slot] = su
+        cnt = torch.as_tensor(np.bincount(owner), device=su.device, dtype=torch.float32)
+        return self.args.tau * (torch.logsumexp(pad, dim=1) - torch.log(cnt)[:, None])
 
     # ---- training-time embeddings (with grad)
     def embed_queries(self, queries):
-        texts, max_len = self.query_texts(queries)
-        return self.pool_queries(self.model(self.tokenize(texts, max_len)), len(queries))
+        texts, owner, max_len = self.query_texts(queries)
+        return self.pool_queries(self.model(self.tokenize(texts, max_len)), owner, len(queries))
 
     def embed_items(self, items):
         return self.model(self.tokenize(self.item_texts(items), self.args.p_max_len))
@@ -95,8 +150,36 @@ class Retriever:
         return self.encode(self.item_texts(items), self.args.p_max_len, self.args.eval_bs).numpy()
 
     def encode_queries(self, queries):
-        texts, max_len = self.query_texts(queries)
-        return self.pool_queries(self.encode(texts, max_len, self.args.eval_bs), len(queries)).numpy()
+        texts, owner, max_len = self.query_texts(queries)
+        rep = self.pool_queries(self.encode(texts, max_len, self.args.eval_bs), owner, len(queries))
+        return (rep[0].numpy(), rep[1]) if self.multi() else rep.numpy()
+
+    @torch.no_grad()
+    def full_scores(self, qrep, item_emb, batch=128):
+        """yields (queries in this batch, n_items) score arrays, in query order"""
+        items = torch.as_tensor(item_emb, device=self.device)
+        if not self.multi():
+            for s in range(0, len(qrep), batch):
+                yield (torch.as_tensor(qrep[s:s + batch], device=self.device) @ items.T).float().cpu().numpy()
+            return
+        u, owner = qrep
+        starts = np.searchsorted(owner, np.arange(0, int(owner.max()) + 1))
+        for s in range(0, len(starts), batch):
+            a, b = starts[s], (starts[s + batch] if s + batch < len(starts) else len(owner))
+            yield self.scores((torch.as_tensor(u[a:b], device=self.device), owner[a:b] - owner[a]), items).cpu().numpy()
+
+    def search(self, qrep, item_emb, k):
+        return np.vstack([topk_from_scores(sc, k) for sc in self.full_scores(qrep, item_emb)])
+
+
+# settings a checkpoint needs at inference time; hybrid.py reads them back from retriever.json
+RETRIEVER_KEYS = ("query_mode", "q_max_len", "r_max_len", "c_budget", "p_max_len", "tau")
+
+
+def save_ckpt(ret, ckpt, args):
+    ret.model.bert.save_pretrained(ckpt)
+    ret.tok.save_pretrained(ckpt)
+    (Path(ckpt) / "retriever.json").write_text(json.dumps({k: getattr(args, k) for k in RETRIEVER_KEYS}, indent=2))
 
 
 def search(q_emb, item_emb, k, batch=2048):
@@ -120,7 +203,7 @@ def mine_hard_negatives(ret, train, catalog, gold_idx, pool, cache, source):
     if source == "bm25":
         top = bm25_top(train, catalog, pool + 1)
     else:
-        top = search(ret.encode_queries(train), ret.encode_items(catalog), pool + 1)
+        top = ret.search(ret.encode_queries(train), ret.encode_items(catalog), pool + 1)
     negs = np.array([[c for c in row if c != g][:pool] for row, g in zip(top, gold_idx)])
     hit = float((top == gold_idx[:, None]).any(axis=1).mean())
     print(f"mined hard negatives with {source} ({time.time() - t0:.0f}s), gold in top-{pool + 1}: {hit:.3f}")
@@ -154,9 +237,36 @@ def ranking_loss(scores, pos_col, valid, args, bias):
 
 def evaluate(ret, val, catalog, item_ids):
     item_emb = ret.encode_items(catalog)
-    pred = item_ids[search(ret.encode_queries(val), item_emb, 10)]
+    pred = item_ids[ret.search(ret.encode_queries(val), item_emb, 10)]
     golds = [q["item_id"] for q in val]
     return item_emb, pred, recall_at_k(pred.tolist(), golds, 1), recall_at_k(pred.tolist(), golds)
+
+
+def zscore(x):
+    return (x - x.mean(axis=1, keepdims=True)) / (x.std(axis=1, keepdims=True) + 1e-6)
+
+
+def eval_hybrid(ret, val, catalog, item_emb, pos_of, args, ks=(1, 10, 30, 50, 100)):
+    """val recall of the dense model alone and fused with BM25 like hybrid.py: a z(bm25) + (1-a) z(dense)."""
+    gold = np.array([pos_of[q["item_id"]] for q in val])
+    bm = BM25(3.0, 1.0).fit([item_text(it) for it in catalog])
+    qb = bm.query_matrix([query_text(q) for q in val], "log")
+    qrep = ret.encode_queries(val)
+    alphas = (0.0, 0.2, 0.3, 0.4, 0.5)
+    tops = {a: [] for a in alphas}
+    s = 0
+    for d in ret.full_scores(qrep, item_emb):
+        zb, zd = zscore((qb[s:s + len(d)] @ bm.W).toarray()), zscore(d)
+        s += len(d)
+        for a in alphas:
+            tops[a].append(topk_from_scores(a * zb + (1 - a) * zd, max(ks)))
+    res = {}
+    for a in alphas:
+        top = np.vstack(tops[a])
+        res[f"a={a}"] = {f"R@{k}": float((top[:, :k] == gold[:, None]).any(1).mean()) for k in ks}
+        print(f"[val-recall] {args.name} {'dense only' if a == 0 else f'hybrid a={a}'}  "
+              + "  ".join(f"R@{k}={v:.4f}" for k, v in ((k, res[f'a={a}'][f'R@{k}']) for k in ks)), flush=True)
+    return res
 
 
 def main(args):
@@ -171,6 +281,8 @@ def main(args):
         keep = {q["item_id"] for q in train + val}
         catalog = [it for it in catalog if it["item_id"] in keep] + \
                   [it for it in catalog if it["item_id"] not in keep][:args.limit * 3]
+    if args.train_limit:  # quick comparisons: first N train queries, full catalog and val
+        train = train[:args.train_limit]
     if args.pseudo:
         # self-training: val/test queries with a confident predicted item join the train pairs
         extra = load_pseudo(args.pseudo, val, test)
@@ -182,12 +294,15 @@ def main(args):
     gold_idx = np.array([pos_of[q["item_id"]] for q in train])
 
     ret = Retriever(args, device)
+    if args.grad_ckpt:  # recompute activations in backward: fits batch 32 on an 8 GB GPU
+        ret.model.bert.gradient_checkpointing_enable()
     print(f"model={args.model} loss={args.loss} device={device} train={len(train):,} val={len(val):,}")
 
     negs = None
     if args.n_neg > 0:
         tag = "bm25_k3_b1" if args.neg_source == "bm25" else f"{args.model.replace('/', '_')}_{args.query_mode}"
-        cache = None if (args.limit or args.pseudo) else out / "cache" / f"hardneg_{tag}_pool{args.neg_pool}.npy"
+        n_tag = f"_n{args.train_limit}" if args.train_limit else ""
+        cache = None if (args.limit or args.pseudo) else out / "cache" / f"hardneg_{tag}_pool{args.neg_pool}{n_tag}.npy"
         negs = mine_hard_negatives(ret, train, catalog, gold_idx, args.neg_pool, cache, args.neg_source)
 
     bias = torch.nn.Parameter(torch.zeros((), device=device))  # only used by pointwise
@@ -199,6 +314,17 @@ def main(args):
     steps = math.ceil(len(train) / args.bs) * args.epochs
     sched = get_linear_schedule_with_warmup(opt, int(steps * args.warmup), steps)
     rng = np.random.default_rng(SEED)
+    # training-time augmentation of the review set; own generator, so batches and negatives stay as without it
+    rng_aug = np.random.default_rng(SEED + 1)
+
+    def augment(q):
+        if not (args.train_shuffle or args.drop_review_p > 0):
+            return q
+        rv = [q["reviews"][j] for j in rng_aug.permutation(len(q["reviews"]))] if args.train_shuffle \
+            else list(q["reviews"])
+        if len(rv) > 2 and rng_aug.random() < args.drop_review_p:
+            rv.pop(int(rng_aug.integers(len(rv))))
+        return dict(q, reviews=rv)
 
     # early stopping: keep the epoch with the best val (R@10, then R@1); stop after `patience`
     # epochs without improvement. The best weights are what gets saved and used for test.
@@ -224,9 +350,9 @@ def main(args):
             valid = doc_idx[None, :] != gold[:, None]
 
             with ret.amp():
-                q = ret.embed_queries([train[i] for i in bi])
+                q = ret.embed_queries([augment(train[i]) for i in bi])
                 d = ret.embed_items([catalog[i] for i in doc_idx.tolist()])
-                scores = (q @ d.T).float()
+                scores = ret.scores(q, d).float()
                 if args.loss == "pointwise" and ep == 0 and step == 0:
                     # cosine sims of e5 / BERT sit high (0.7-0.9) for everything, so without a shift
                     # every pair starts as a confident "positive"
@@ -248,8 +374,8 @@ def main(args):
 
         if not (args.eval_every_epoch or ep == args.epochs - 1):
             # not evaluated this epoch: still save so a stopped notebook doesn't lose everything
-            ret.model.bert.save_pretrained(ckpt)
-            ret.tok.save_pretrained(ckpt)
+            if not args.no_ckpt:
+                save_ckpt(ret, ckpt, args)
             continue
         e_item_emb, e_val_pred, r1, r10 = evaluate(ret, val, catalog, item_ids)
         log.append({"epoch": ep + 1, "R@1": r1, "R@10": r10})
@@ -259,8 +385,8 @@ def main(args):
             best, best_ep, bad = (r10, r1), ep + 1, 0
             item_emb, val_pred = e_item_emb, e_val_pred
             best_state = {k: v.detach().cpu().clone() for k, v in ret.model.state_dict().items()}
-            ret.model.bert.save_pretrained(ckpt)  # the checkpoint folder always holds the best epoch
-            ret.tok.save_pretrained(ckpt)
+            if not args.no_ckpt:
+                save_ckpt(ret, ckpt, args)  # the checkpoint folder always holds the best epoch
         else:
             bad += 1
             if args.patience and bad >= args.patience:
@@ -269,14 +395,18 @@ def main(args):
 
     print(f"[val] best epoch {best_ep} {args.name}  R@1={best[1]:.4f}  R@10={best[0]:.4f}")
     ret.model.load_state_dict(best_state)  # test uses the best epoch, not the last one
+    recall_log = {}
+    if args.eval_hybrid:
+        recall_log = eval_hybrid(ret, val, catalog, item_emb, pos_of, args)
     (out / "logs").mkdir(parents=True, exist_ok=True)
     (out / "logs" / f"{args.name}.json").write_text(json.dumps(
-        {"args": vars(args), "val": log, "best_epoch": best_ep, "stopped_epoch": log[-1]["epoch"]}, indent=2))
+        {"args": vars(args), "val": log, "best_epoch": best_ep, "stopped_epoch": log[-1]["epoch"],
+         "recall": recall_log}, indent=2))
     save_predictions(out / f"{args.name}_val_top10.json", [q["query_id"] for q in val], val_pred.tolist())
     if args.skip_test:
         return
 
-    test_pred = item_ids[search(ret.encode_queries(test), item_emb, 10)]
+    test_pred = item_ids[ret.search(ret.encode_queries(test), item_emb, 10)]
     qids = [q["query_id"] for q in test]
     save_predictions(out / f"{args.name}_test_top10.json", qids, test_pred.tolist())
     if not args.limit:
@@ -291,9 +421,19 @@ if __name__ == "__main__":
     p.add_argument("--student_id", default="2021190616")
     p.add_argument("--model", default="bert-base-uncased")
     p.add_argument("--loss", choices=["pointwise", "pairwise", "listwise"], default="listwise")
-    p.add_argument("--query_mode", choices=["mean", "concat"], default="concat")
+    p.add_argument("--query_mode", choices=["concat", "mean", "review_lse", "chunks"], default="concat")
+    p.add_argument("--c_budget", type=int, default=320, help="chunks mode: tokens per chunk")
+    p.add_argument("--train_limit", type=int, default=0, help="train on the first N train queries only")
+    p.add_argument("--grad_ckpt", action="store_true", help="gradient checkpointing (less GPU memory)")
+    p.add_argument("--no_ckpt", action="store_true", help="do not save the model (quick comparisons)")
+    p.add_argument("--train_shuffle", action="store_true",
+                   help="training: reviews in a new random order each time (changes concat cuts and chunk packing)")
+    p.add_argument("--drop_review_p", type=float, default=0.0,
+                   help="training: probability of leaving one review out (queries with >= 3 reviews)")
+    p.add_argument("--eval_hybrid", action="store_true",
+                   help="after training: val R@1..100 of the dense model alone and fused with BM25 (alpha grid)")
     p.add_argument("--q_max_len", type=int, default=384, help="concat mode: 5 reviews in one text")
-    p.add_argument("--r_max_len", type=int, default=128, help="mean mode: per review")
+    p.add_argument("--r_max_len", type=int, default=128, help="mean / review_lse modes: per review")
     p.add_argument("--p_max_len", type=int, default=256, help="item text")
     p.add_argument("--n_neg", type=int, default=3, help="hard negatives per query (0 = in-batch only)")
     p.add_argument("--neg_source", choices=["bm25", "model"], default="bm25",

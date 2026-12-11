@@ -3,6 +3,10 @@
 score = alpha * z(bm25) + (1 - alpha) * z(dense), alpha picked on the val split.
 Besides the usual submission, it saves the top-N candidates (with both scores) for every
 train / val / test query to outputs/cands/, which rerank.py reads.
+
+Query modes (see finetune.py): the checkpoint folder's retriever.json says how the bi-encoder was trained
+(query_mode, max lengths, tau) and is used as is; --query_mode etc. override it. Checkpoints saved before
+retriever.json existed (e.g. ft_bert_listwise_neg3_ep8) fall back to the original setting: concat, 384 / 256.
 """
 import argparse
 import json
@@ -14,7 +18,7 @@ import numpy as np
 import torch
 
 from bm25 import BM25
-from finetune import Retriever
+from finetune import RETRIEVER_KEYS, Retriever
 from utils import (item_text, load_data, query_text, save_predictions, set_seed, smoke_subset,
                    topk_from_scores, train_val_split, write_submission)
 
@@ -25,6 +29,18 @@ def zscore(x):
 
 def hit_rates(top, gold, ks):
     return {k: float((top[:, :k] == gold[:, None]).any(axis=1).mean()) for k in ks}
+
+
+def retriever_config(args):
+    cfg = {"query_mode": "concat", "q_max_len": 384, "r_max_len": 128, "c_budget": 320,
+           "p_max_len": 256, "tau": 0.05}
+    saved = Path(args.ckpt) / "retriever.json"
+    if saved.exists():
+        cfg.update(json.loads(saved.read_text()))
+    cfg.update({k: getattr(args, k) for k in RETRIEVER_KEYS if getattr(args, k) is not None})
+    print(f"retriever setting ({'from ' + str(saved) if saved.exists() else 'default'}"
+          f"{', with overrides' if any(getattr(args, k) is not None for k in RETRIEVER_KEYS) else ''}): {cfg}")
+    return SimpleNamespace(model=args.ckpt, eval_bs=args.eval_bs, **cfg)
 
 
 def main(args):
@@ -42,9 +58,7 @@ def main(args):
     print(f"bm25 index ({time.time() - t0:.0f}s)")
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    cfg = SimpleNamespace(model=args.ckpt, query_mode="concat", q_max_len=384, r_max_len=128,
-                          p_max_len=256, eval_bs=args.eval_bs)
-    ret = Retriever(cfg, device)
+    ret = Retriever(retriever_config(args), device)
     ret.qp, ret.pp = ("query: ", "passage: ") if args.prefix == "e5" else ("", "")
     t0 = time.time()
     item_emb = ret.encode_items(catalog)
@@ -53,8 +67,13 @@ def main(args):
     def score_batches(queries):
         qb = bm25.query_matrix([query_text(q) for q in queries], "log")
         qe = ret.encode_queries(queries)
-        for s in range(0, len(queries), args.batch):
-            yield (qb[s:s + args.batch] @ bm25.W).toarray(), qe[s:s + args.batch] @ item_emb.T
+        if ret.multi():
+            # review_lse / chunks: several vectors per query, pooled per item on the GPU (same order, same batches)
+            dense = ret.full_scores(qe, item_emb, batch=args.batch)
+        else:
+            dense = (qe[s:s + args.batch] @ item_emb.T for s in range(0, len(queries), args.batch))
+        for s, d in zip(range(0, len(queries), args.batch), dense):
+            yield (qb[s:s + args.batch] @ bm25.W).toarray(), d
 
     # ---- pick alpha on val
     ks = [k for k in (10, 30, 50, 100) if k <= args.n_cand]
@@ -128,5 +147,12 @@ if __name__ == "__main__":
     p.add_argument("--batch", type=int, default=1000)
     p.add_argument("--eval_bs", type=int, default=256)
     p.add_argument("--limit", type=int, default=0, help="tiny run for checking the code on CPU")
+    # override the checkpoint's retriever.json (or the old default); leave unset normally
+    p.add_argument("--query_mode", choices=["concat", "mean", "review_lse", "chunks"], default=None)
+    p.add_argument("--q_max_len", type=int, default=None)
+    p.add_argument("--r_max_len", type=int, default=None)
+    p.add_argument("--c_budget", type=int, default=None)
+    p.add_argument("--p_max_len", type=int, default=None)
+    p.add_argument("--tau", type=float, default=None)
     p.add_argument("--skip_test", action="store_true")
     main(p.parse_args())
