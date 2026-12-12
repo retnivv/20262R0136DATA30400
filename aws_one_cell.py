@@ -27,8 +27,8 @@ FINAL_STEPS = "bi hyb teacher pseudo final fuse"
 CE_EPOCHS = 3                     # both cross-encoders, fixed (same schedule for clean and final; pilots used 2)
 DEPTHS = "30 50 100"              # val picks the rerank depth; test is scored at that depth only (30: ~1.3 h,
                                   # 50: ~2.2 h, 100: ~4.3 h per model). "30" fixes it (val: within noise)
-HUB = "4:0.5 2:0.5"               # hubness settings written as separate files (tau:lam)
-PRIMARY = "4:0.5"                 # copied to 2021190616_final.csv ("none" = no hubness reduction)
+HUB = "2:0.5 4:0.5"               # hubness settings written as separate files (tau:lam)
+PRIMARY = "2:0.5"                 # copied to 2021190616_teacher.csv / _final.csv ("none" = no hubness reduction)
 RUN_BI_C510 = False               # run 3 (done, results_1211_1335.zip): runs run_bi_c510.sh with the settings below
 BI_SHUF = False                   # True: also shuffle the review order in bi-encoder training (RUN_FINAL too:
                                   # -> ft_bert_c510s / hybrid_c510s, retrained ~1.5 h)
@@ -225,7 +225,7 @@ if RUN_FINAL:
         if not (REPO / "outputs/cands" / f.name).exists():
             shutil.copy2(f, REPO / "outputs/cands" / f.name)
             print(f"copied uploaded {f.name} -> outputs/cands/")
-    for f in ("src/pick_pseudo.py", "src/final_fuse.py"):
+    for f in ("src/pick_pseudo.py", "src/final_fuse.py", "src/two_case.py"):
         if not (REPO / f).exists():
             raise SystemExit(f"{f} not found -> rerun and paste the GitHub token so the code gets updated")
     if "train_done" not in (REPO / "src/rerank.py").read_text() or "ce_step" not in (REPO / "run_final.sh").read_text():

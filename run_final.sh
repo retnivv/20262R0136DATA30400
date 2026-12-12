@@ -1,9 +1,12 @@
 #!/bin/bash
-# Final pipeline: 5 reviews -> top-10 item ids. GPU (one L4). Two versions come out of one run:
-#   clean  (<id>_clean.csv)  uses only the training data: no pseudo labels, no test-pool step
-#   final  (<id>_final.csv)  + pseudo labels from the unlabelled val/test reviews + hubness reduction over the
-#                            test pool (both read the test reviews, never a test label; kept apart because
-#                            their use of the test set is a rule question for the TA)
+# Final pipeline: 5 reviews -> top-10 item ids. GPU (one L4). Three versions come out of one run:
+#   clean    (<id>_clean.csv)    uses only the training data: no pseudo labels, no test-pool step
+#   teacher  (<id>_teacher.csv)  the same model + hubness reduction over the test pool (Kaggle 0.82888, the best
+#                                submission as of 2026-12-12)
+#   final    (<id>_final.csv)    + pseudo labels from the unlabelled val/test reviews (a second cross-encoder)
+#                                + hubness reduction
+#   (the last two read the test reviews, never a test label; kept apart from clean because their use of the test
+#   set is a rule question for the TA)
 #
 #   step     what                                                                    output
 #   bi       bi-encoder ft_bert_c510: bert-base-uncased, reviews packed into chunks  outputs/ckpt/ft_bert_c510
@@ -18,9 +21,13 @@
 #            margin >= m (m = smallest value with 90% rank-1 precision on val),
 #            one query per item (src/pick_pseudo.py)
 #   final    the same recipe from bert-base-uncased on train + pseudo labels          outputs/ckpt/final_ce, ..._scores.npz
-#   fuse     z(CE) + w z(hybrid) + 1.0 z(review BM25) (src/final_fuse.py; runs right after each cross-encoder)
-#            clean: teacher scores, no hubness -> <id>_clean.csv
-#            final: final scores + hubness reduction tau 4, lam 0.5 -> <id>_final.csv (+ tau 2 and no-hubness files)
+#   fuse     meta = z(CE) + w z(hybrid), then the two-case rule with the train reviews as a memory
+#            (src/final_fuse.py, src/two_case.py; CPU, ~3 min; runs right after each cross-encoder): train candidates
+#            get 0.5 z(review-to-review BM25) + 0.5 * the timestamp likelihood ratio against their own 5 train
+#            reviews, each side becomes probabilities, the lists are merged with p = 0.5
+#            clean:   teacher scores, no hubness -> <id>_clean.csv
+#            teacher: teacher scores + hubness reduction tau 2, lam 0.5 -> <id>_teacher.csv (+ tau 4, no-hubness files)
+#            final:   final scores + the same -> <id>_final.csv
 #
 # Cross-encoder recipe (teacher and final, identical): [CLS] review chunk [SEP] item text [SEP], reviews packed
 # into chunks of <= 320 tokens (item gets the rest of 512), chunk scores pooled by logsumexp; listwise loss over
@@ -42,7 +49,9 @@
 # usage: bash run_final.sh [DATA_DIR] [STUDENT_ID] [STEPS]       STEPS default: "bi hyb teacher pseudo final fuse"
 #        BI_SHUF=1          bi-encoder also shuffles the review order (ft_bert_c510s / hybrid_c510s, names *_s)
 #        CE_EPOCHS=3 DEPTHS="30 50 100"   cross-encoder epochs, rerank depths val picks from (DEPTHS=30: fixed)
-#        HUB="4:0.5 2:0.5"  PRIMARY=4:0.5  REV_W=1.0   fusion of the final version (PRIMARY=none: no hubness)
+#        HUB="2:0.5 4:0.5"  PRIMARY=2:0.5   hubness settings of the teacher / final versions (PRIMARY=none: no hubness)
+#        FUSE="..."         extra arguments for src/final_fuse.py (default: its two-case rule defaults;
+#                           FUSE="--rule aug --rev_w 1.0" = the rule before 2026-12-12)
 #        DRY_RUN=1          print the commands only
 set -o pipefail
 DATA_DIR=${1:-data}
@@ -51,9 +60,9 @@ STEPS=${3:-"bi hyb teacher pseudo final fuse"}
 PY=${PYTHON:-python}
 CE_EPOCHS=${CE_EPOCHS:-3}
 DEPTHS=${DEPTHS:-"30 50 100"}
-HUB=${HUB:-"4:0.5 2:0.5"}
-PRIMARY=${PRIMARY:-4:0.5}
-REV_W=${REV_W:-1.0}
+HUB=${HUB:-"2:0.5 4:0.5"}
+PRIMARY=${PRIMARY:-2:0.5}
+FUSE=${FUSE:-}
 cd "$(dirname "$0")"
 export PYTHONUNBUFFERED=1
 mkdir -p outputs/logs outputs/pseudo
@@ -118,7 +127,7 @@ fuse() {  # fuse <tag> <scores name> [final_fuse.py args]
   local tag=$1 scores=$2; shift 2
   need outputs/cands/${scores}_val_scores.npz outputs/cands/${scores}_test_scores.npz
   step ${tag}_fuse "$PY" src/final_fuse.py --data_dir $DATA_DIR --student_id $STUDENT_ID --scores $scores \
-       --tag $tag --rev_w $REV_W "$@"
+       --tag $tag $FUSE "$@"
   [ -n "$DRY_RUN" ] || grep -v Warning outputs/logs/${tag}_fuse.log
 }
 
@@ -142,6 +151,7 @@ if todo teacher outputs/cands/${TEACHER}_test_scores.npz outputs/cands/${HYB}_tr
   ce_step $TEACHER ""
 fi
 asked fuse && fuse clean$SFX $TEACHER --hub --primary none
+asked fuse && fuse teacher$SFX $TEACHER --hub $HUB --primary $PRIMARY
 
 # ---- final version: pseudo labels -> final cross-encoder (train + pseudo) -> <id>_final.csv
 if todo pseudo $PSEUDO outputs/cands/${TEACHER}_test_scores.npz; then

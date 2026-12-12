@@ -15,7 +15,7 @@
 #        CES="final_teacher"       cross-encoders to do, in order (final_teacher -> tag teacher_tta,
 #                                  final_ce -> tag final_tta)
 #        K=2                       review orders averaged (pass 0 = original order)
-#        HUB="2:0.5 4:0.5" PRIMARY=2:0.5 REV_W=1.0   fusion (as run_final.sh)
+#        HUB="2:0.5 4:0.5" PRIMARY=2:0.5 FUSE=""   fusion (as run_final.sh)
 #        DRY_RUN=1                 print the commands only
 set -o pipefail
 DATA_DIR=${1:-data}
@@ -25,7 +25,7 @@ CES=${CES:-final_teacher}
 K=${K:-2}
 HUB=${HUB:-"2:0.5 4:0.5"}
 PRIMARY=${PRIMARY:-2:0.5}
-REV_W=${REV_W:-1.0}
+FUSE=${FUSE:-}
 HYB=hybrid_c510
 cd "$(dirname "$0")"
 export PYTHONUNBUFFERED=1
@@ -62,7 +62,7 @@ for s in ('val', 'test'):
        --name ${ce}_tta --zero_shot --ckpt_in outputs/ckpt/$ce/model.pt --depths $depth --tta $K --tta_resume
   [ -n "$DRY_RUN" ] || grep -E "^\[val\]|^chosen" outputs/logs/${ce}_tta.log
   step ${tag}_fuse "$PY" src/final_fuse.py --data_dir $DATA_DIR --student_id $STUDENT_ID --scores ${ce}_tta \
-       --tag $tag --rev_w $REV_W --hub $HUB --primary $PRIMARY
+       --tag $tag $FUSE --hub $HUB --primary $PRIMARY
   [ -n "$DRY_RUN" ] || grep -v Warning outputs/logs/${tag}_fuse.log
 done
 echo "$(date '+%m-%d %H:%M:%S') all done"

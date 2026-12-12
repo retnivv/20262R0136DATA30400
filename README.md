@@ -91,11 +91,22 @@ Steps (each skipped when its output already exists; details at the top of the sc
 
 1. `bi`: bi-encoder `ft_bert_c510` (bert-base-uncased, the 5 reviews packed into chunks of <= 510 tokens, so no review is cut; listwise loss with in-batch + 3 BM25 hard negatives; best of up to 8 epochs on val).
 2. `hyb`: hybrid `0.3 z(BM25) + 0.7 z(bi-encoder)`, top-100 candidates per query (`outputs/cands/hybrid_c510_*.npz`).
-3. `teacher`: cross-encoder trained on train only (review chunks <= 320 tokens + item text, listwise loss over 1 gold + 7 hybrid negatives with 3 from ranks 1-10 and near-duplicate titles skipped, reviews shuffled every time, 3 epochs), reranks the top-30, 50 or 100 (depth picked on val; the run picked 100). Fused with `final_fuse.py` -> **`<studentID>_clean.csv`**: uses only the provided training data.
+3. `teacher`: cross-encoder trained on train only (review chunks <= 320 tokens + item text, listwise loss over 1 gold + 7 hybrid negatives with 3 from ranks 1-10 and near-duplicate titles skipped, reviews shuffled every time, 3 epochs), reranks the top-30, 50 or 100 (depth picked on val; the run picked 100). Fused with `final_fuse.py` -> **`<studentID>_clean.csv`** (uses only the provided training data) and, with hubness reduction over the test pool, **`<studentID>_teacher.csv`** (Kaggle public 0.82888, the best submission as of 2026-12-12; also `_teacher_nohub.csv`, `_teacher_t4_l0.5.csv`).
 4. `pseudo`: pseudo labels from the teacher on val + test (`src/pick_pseudo.py`, same rule as `self_train.py`).
-5. `final`: the same cross-encoder recipe on train + pseudo labels, then hubness reduction over the test pool -> **`<studentID>_final.csv`** (also `_final_nohub.csv` and `_final_t2_l0.5.csv`).
+5. `final`: the same cross-encoder recipe on train + pseudo labels, then the same fusion with hubness reduction -> **`<studentID>_final.csv`** (also `_final_nohub.csv` and `_final_t4_l0.5.csv`).
 
-Final score in both versions: `z(ce) + w z(hybrid) + 1.0 z(review BM25)` (`w` picked on val; review BM25 = item text with the 5 train reviews appended to each train item, weight picked on the Kaggle public board, see `docs/decision_log.md` D3). The two versions are kept apart because steps 4-5 read the unlabelled test reviews (never a test label).
+Fusion (`src/final_fuse.py`, `src/two_case.py`; CPU, about 3 minutes per version). `meta = z(ce) + w z(hybrid)` (`w` picked on val) is the review -> catalog score. A test answer can be a train item (TA answer), and for a train item its 5 train reviews are known, so the candidates are split in two:
+
+- train candidates: `meta + 0.5 z(review-to-review BM25)` plus `0.5 x` the likelihood ratio of the query's review timestamps under the item's own review times (a product is reviewed within a narrow period, so the timestamps tell which train item the reviews belong to);
+- the other candidates: `meta` only.
+
+Each side is turned into probabilities (softmax, temperature fitted on val) and the two lists are merged with `p = 0.5`, the share of queries whose answer is a train item. Then hubness reduction (inverted softmax over the test pool, `tau 2`, `lam 0.5`) for the `teacher` / `final` files. Val gold items are never train-split items, so val cannot measure the train-item side: `p` and the two weights were picked on the Kaggle public board (`docs/decision_log.md` D19, D22). `--rule aug` gives the rule used before 2026-12-12 (one list, `meta + 1.0 z(BM25 over the item text with the train reviews appended)`). `clean` is kept apart from the other two because they read the unlabelled test reviews (never a test label).
+
+The fusion alone can be rerun on CPU from the saved score files (`outputs/cands/final_teacher_{val,test}_scores.npz`, in the checkpoint archive):
+
+```bash
+python src/final_fuse.py --scores final_teacher --tag teacher --hub 2:0.5 4:0.5 --primary 2:0.5   # -> outputs/submissions/2021190616_teacher.csv
+```
 
 Test-time augmentation (after `run_final.sh`):
 
@@ -134,6 +145,8 @@ pip install -r requirements.txt
 | `run_final.sh` | final pipeline: clean and final versions (`aws_one_cell.py` calls it) |
 | `src/pick_pseudo.py` | pseudo labels from one cross-encoder run (used by `run_final.sh`) |
 | `src/final_fuse.py` | final score fusion, hubness reduction, Kaggle files |
+| `src/two_case.py` | two-case rule of the fusion: review memory features (review-to-review BM25, timestamp likelihood ratio, ...) and the merge |
+| `src/review_match.py` | review-to-review bi-encoder (pilot; not part of the final pipeline) |
 | `run_tta.sh` | test-time augmentation (2 review orders averaged) on a cross-encoder of `run_final.sh` |
 | `aws_one_cell.py` | optional: runs the same scripts in one SageMaker notebook cell |
 | `docs/eda.md` | EDA findings |
