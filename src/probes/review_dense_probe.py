@@ -192,7 +192,8 @@ qids = [q["query_id"] for q in test]
 print("\n[2] two-case rule. val R@10 = non-memory side | test: train items in the top-10, rank-1 is a train item")
 for p in A.p:
     for name, wb, wd in (("b0.5", 0.5, 0), ("d0.25", 0, 0.25), ("d0.5", 0, 0.5), ("d1.0", 0, 1.0),
-                         ("b0.5_d0.25", 0.5, 0.25), ("b0.5_d0.5", 0.5, 0.5), ("b0.25_d0.5", 0.25, 0.5)):
+                         ("d2.0", 0, 2.0), ("b0.5_d0.25", 0.5, 0.25), ("b0.5_d0.5", 0.5, 0.5), ("b0.25_d0.5", 0.25, 0.5),
+                         ("b0.5_d1.0", 0.5, 1.0), ("b0.5_d2.0", 0.5, 2.0)):
         sv = merged(meta_v + wb * Zb_v + wd * Zd_v, meta_v, mv, p, A.t)
         st = merged(meta_t + wb * Zb_t + wd * Zd_t, meta_t, mt, p, A.t)
         for hub in (None, (2.0, 0.5)):
