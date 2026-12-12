@@ -651,3 +651,37 @@ Same bi-encoder, no training. Whole reviews are packed into chunks of <= 382 tok
 - Removing the truncation improves the label-free gaps of the dense matcher (rank-1 +0.081 -> +0.089 to +0.097), to about the level of BM25. On Kaggle the chunked and the cut version are the same within noise (teacher +0.14 / +0.18, final CE -0.04).
 - The way the chunk pairs are aggregated (best pair, soft maximum, all pairs) makes no measurable difference: gaps within 0.01, Kaggle within 0.04.
 - BM25 + dense beat BM25 alone in all six submissions (+0.26 to +0.44). The submissions are not independent (same public queries, nearly the same lists), but the direction is stable: about +0.4.
+
+## Review timestamps as a matching signal (2026-12-12 23:25, CPU ~2 min, `src/probes/time_llr_probe.py`)
+
+Trigger: the text matchers of the train side all stop at the same level (F40). The reviews also carry `timestamp`, `rating`, `helpful_vote`, `verified_purchase`; none of these had been used.
+
+- Review years: 2000-2023, median 2020. Item medians vary with a std of 3.1 years; inside one 5-review set the std is 0.62 years (median), the range 1.7 years. An item's reviews sit in a narrow time window.
+- Labelled stand-in (train split, reviews split 2 + 3, against another item of the same category): |median difference| 0.46 y for the same item vs 2.36 y; closest pair of reviews 0.10 vs 1.15 y. AUC 0.82-0.83 for a single time feature, 0.555 for the mean rating.
+- The stand-in transfers to the real 5-vs-5 setting, unlike the text simulation (F8): for test pairs where the model's rank-1 and the best BM25 review match agree (13.5% of the test queries, mostly real matches), the two time ranges overlap for 90.5% and the median difference is 0.54 y; for the same kind of pair on val (3.1%, all false) 51.6% and 1.85 y; for the best-ranked train candidate of the other test queries 60.3% and 1.55 y.
+- Score: time density of item X from its 5 train review times, f_X(t) = 0.9 mean_j Laplace(t - x_j; 0.35 y) + 0.1 g(t), g = density of all train review times; LLR(Q, X) = sum over the query's reviews of log f_X(q_i) - log g(q_i). Bandwidth and background share fitted by leave-one-out on the train split. AUC 0.855 on the 2 + 3 stand-in (same item mean +1.7, other item -2.1).
+- A time-compatible train candidate exists by chance for most queries (best LLR > 3 among the train candidates: val 84.0%, test 84.5%), so the time score cannot stand alone: it re-ranks the train side together with the text score.
+
+Val R@10 (non-memory side; teacher / final CE; lam = weight of the LLR in the logit):
+
+| rule | no hubness | hubness tau 2, lam 0.5 | train items in the test top-10 |
+|---|---|---|---|
+| two-case, BM25 0.5 (reference) | 0.7220 / 0.7240 | 0.7375 / 0.7355 | 4.2 |
+| two-case, BM25 0.5 + time, lam 0.25 / 0.5 / 1.0 | 0.7315 / 0.7380 / 0.7505 (teacher) | 0.7520 / 0.7660 / **0.7860** (teacher), 0.7520 / 0.7640 / 0.7880 (final CE) | 3.9 / 3.7 / 3.4 |
+| one list, model + time on train items, lam 0.25 / 0.5 / 1.0 | 0.7350 / 0.7070 / 0.6285 | 0.7515 / 0.6925 / 0.5435 | 3.6 / 3.9 / 4.4 |
+| train-split items removed (upper bound) | 0.8010 / 0.8040 | | |
+
+- With the time score the train side becomes sharply peaked, fewer train items enter the top-10 and the non-memory side comes close to its upper bound. Whether the memory side holds (the right train item must be the one the time score lifts) can only be seen on Kaggle.
+
+Kaggle (2026-12-12 23:29 KST, all with hubness tau 2, lam 0.5):
+
+| file | cross-encoder | rule | Kaggle | reference (same rule without the time score) |
+|---|---|---|---|---|
+| `tl_tch_tc_b0.5_l0.5_t2` | teacher | two-case, BM25 0.5 + time 0.5 | **0.82888** | 0.78185 (+4.70) |
+| `tl_tch_tc_b0.5_l1.0_t2` | teacher | two-case, BM25 0.5 + time 1.0 | 0.82656 | 0.78185 (+4.47) |
+| `tl_tch_one_l0.25_t2` | teacher | one list, model + time 0.25 on train items, no text review score | 0.82374 | 0.77721 (current rule) |
+| `tl_fin_tc_b0.5_l1.0_t2` | final CE | two-case, BM25 0.5 + time 1.0 | 0.82818 | 0.78547 (+4.27) |
+
+- The time score is worth +4.3 to +4.7 points, ten times the public standard error and more than everything else tried on 2026-12-12 together. The memory side gains, as the non-memory side did on val.
+- Even without any text review score (one list, time only) the result is 0.82374: most of what the review memory can give comes from the timestamps, not from the review text.
+- Time weight 0.5 vs 1.0: 0.82888 vs 0.82656, not a reliable difference. Pseudo labels no longer matter (teacher 0.82656 vs final CE 0.82818 at the same setting).
