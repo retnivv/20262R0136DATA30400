@@ -97,6 +97,7 @@ Cross-encoder (bert-base-uncased, linear head on the pooled [CLS] output, listwi
 
 Rule: pretrained models must not be fine-tuned on Amazon data (course rule; TA 2026-11-06: judged per checkpoint, Amazon data in MLM pretraining is fine, Amazon data in retrieval / QA training is not, even as part of a mixture; the model card or training docs must be cited).
 - `bert-base-uncased`: **used.** Model card: pretrained on BookCorpus + English Wikipedia with MLM + NSP only. No retrieval / QA training.
+- `bert-large-uncased`: **allowed, pilot only** (2026-12-12). Model card (huggingface.co/google-bert/bert-large-uncased): BookCorpus + English Wikipedia, MLM + NSP, 24 layers / 1024 hidden / 336M parameters; no downstream fine-tuning, no Amazon or MS MARCO data mentioned. Same basis as bert-base. Not in the final method (cost, see the pilot section).
 - `intfloat/e5-base-v2`: **NOT ALLOWED** (TA ruling 2026-11-13, post "Eligibility of Model: e5-base-v2"): its training data is not publicly documented. All e5 runs were dropped.
 - Checkpoints trained for retrieval / QA on MS MARCO (e.g. `intfloat/e5-base` v1, `cross-encoder/ms-marco-*`, `sentence-transformers/msmarco-*`): **not used** until the TA confirms them. Some MS MARCO web passages come from amazon.com pages (full-text search of MS MARCO v1.1 train on the HF dataset viewer: 606 of 82,326 queries have rows matching "amazon.com"), which may fall under "Amazon data as part of a mixture".
 - `BAAI/bge-*`: English training list not documented on the card; the BGE data release includes Amazon-Review-Zh -> avoided.
@@ -409,8 +410,11 @@ Candidates `hybrid_c510` (top-100). CE: bert-base, chunks <= 320, hn3f, review s
 | model | val R@10 (depth 30, w=1) ep 1 / 2 / 3 | chosen depth, w | val R@10 | Kaggle |
 |---|---|---|---|---|
 | teacher = **clean** (no pseudo labels, no hubness) | 0.7170 / 0.7150 / 0.7160 | 100, 1.0 | 0.7260 | 0.75727 (2026-12-12) |
-| teacher + hubness tau 2, lam 0.5 (`--tag teacher_hub`, no pseudo labels) | same model | 100, 1.0 | - | **0.77721** (2026-12-12) |
+| teacher + hubness tau 2, lam 0.5 (`--tag teacher_hub`, no pseudo labels) | same model | 100, 1.0 | - | 0.77721 (2026-12-12) |
 | teacher + hubness tau 4, lam 0.5 | same model | 100, 1.0 | - | 0.77298 (2026-12-12) |
+| final CE (train + pseudo labels), no hubness | 0.7110 / 0.7150 / - | 100, 1.0 | 0.7345 | 0.75969 (2026-12-12) |
+| final CE + hubness tau 2, lam 0.5 | same model | 100, 1.0 | 0.7450 | **0.78205** (2026-12-12) |
+| final CE + hubness tau 4, lam 0.5 (`_final.csv`) | same model | 100, 1.0 | 0.7420 | - |
 | old pipeline st_final, no hubness (12-10) | - | 100 | 0.7000 | 0.73270 |
 | old pipeline + hubness tau 2, lam 0.5 | - | 100 | 0.7010 | 0.75556 |
 
@@ -420,6 +424,8 @@ Candidates `hybrid_c510` (top-100). CE: bert-base, chunks <= 320, hn3f, review s
 - Val 0.7260 is the best of 21 (depth, w) settings, so it may be 0.3-0.5 optimistic.
 - Teacher took 8 h 25 min: training ~3 h 20 min, val + test scoring at depth 100 ~5 h.
 - Pseudo labels from the teacher: margin 2.25, val precision 90.1%, 340 val + 3,481 test labels (~345 test labels expected wrong).
+- Pseudo labels (final CE vs teacher): +0.24 on Kaggle without hubness (0.75969 vs 0.75727), +0.48 with tau 2 (0.78205 vs 0.77721); val +0.85. The 340 pseudo-labelled val queries do not explain the val gain: on the other 1,660 val queries R@10 is 0.6861 vs 0.6783 (+0.78); on the 340, 0.9706 vs 0.9588. The two models agree on the test rank-1 for 79% of queries (top-10 overlap 8.4).
+- Final run ended 12-12 08:53 UTC (final CE 23:44-08:52: training ~4 h, val + test scoring at depth 100 ~5 h). The auto-download failed (laptop asleep); zips taken from SageMaker/ by hand. The ckpt zip has final_teacher, final_ce, hybrid_c510 candidates and pseudo labels, not ft_bert_c510 (it is on the old account).
 - Final CE (train + pseudo, 5,456 steps/epoch): ep 1 val 0.7110 at depth 30, w=1 (teacher 0.7170). Its val is not a clean comparison: 340 val queries are in its training data via pseudo labels.
 
 ## TTA on a cross-encoder trained with review shuffling (2026-12-12, laptop RTX 4060, `src/probes/tta_shuf_local.sh`)
@@ -491,3 +497,157 @@ bert-base-uncased, token vectors of 128 dims, score = weighted mean over review 
 - The late score is 10-12 points below a cross-encoder trained on the same 4,000 queries and adds only +0.65 to the hybrid. It disagrees with the CE on the top-1 of ~80% of queries, but it is too weak for that to help: no gain over CE + hybrid at any weight (pre-set bar: +1 point).
 - Chunks beat single reviews by 2.7 points, the same direction as for the bi-encoder (F24-F26).
 - Decision: no full run on AWS. See F36.
+
+## Two-case ranking with the review memory, prototype (2026-12-12 evening, CPU ~2 min, `src/probes/two_case_probe.py`, `src/probes/memory_gate_probe.py`)
+
+Trigger: the public board shows a cluster at 0.85-0.87 and a top score of 0.907 while we are at 0.78. Question: what structure of the task are we not using?
+Scores: teacher cross-encoder (`final_teacher`, no pseudo labels), depth 100, meta = z(CE) + 1.0 z(hybrid). No test labels are used; nothing here was submitted yet.
+"Memory" = the train items, whose 5 train reviews we hold. Val gold is never a train-split item, so val shows the behaviour of a query whose answer is not in the memory.
+
+1. Label-free counts (test vs val as the no-memory reference):
+
+| | val (18k memory) | test (18k memory) | test (20k memory) |
+|---|---|---|---|
+| rank-1 of meta is a train item | 0.316 | 0.421 | 0.460 |
+| train items among the 100 candidates | 0.443 | 0.345 | 0.382 |
+| best review-to-review BM25 match == meta rank-1 | 0.031 | 0.127 | 0.135 |
+| best review match in meta top-10 | 0.2525 | 0.3835 | 0.394 |
+| best review match among the candidates | 0.704 | 0.7915 | 0.796 |
+
+- Estimate (not verified): 38-45% of the test answers are train items. Catalog share of train items: 0.40.
+- Test candidate lists hold fewer train items than val lists (0.345 vs 0.443), so val is not an exact stand-in for the non-memory test queries.
+
+2. What a non-memory query gets under each rule (val R@10, verified):
+
+| rule | val R@10 |
+|---|---|
+| no review term | 0.7260 (R@1 0.3960) |
+| current rule in `final_fuse.py`: one list, + 1.0 z(review-augmented BM25) | 0.6705 |
+| one list, + 0.25 / 0.5 x review-to-review z-score | 0.6360 / 0.5360 |
+| train-split items removed from the candidates (perfect routing) | **0.8010** (R@1 0.4855) |
+
+- The current rule costs a non-memory query 5.55 points, and it puts 5.23 train items into the average test top-10 (rank-1 is a train item for 59.5% of the test queries).
+- Kaggle 0.75727 (teacher, current rule, no hubness) with 0.6705 on the non-memory side implies about 0.86-0.90 on the memory side for a memory share of 0.38-0.45 (estimate; assumes non-memory test queries behave like val). This is a reading of a public score only: it is not an input to any rule (p below is the catalog share, fixed beforehand) and is not for the report.
+- Removing the train items lifts a non-memory query by 7.5 points: train items are over-represented among the strong distractors.
+
+3. Two-case rule: train candidates are ranked by meta + w x review-to-review z, non-train candidates by meta alone; each side is turned into probabilities (softmax, temperature 1.1 fitted on val) and the lists are merged by p x P(train side) vs (1 - p) x P(non-train side). p is a prior, not a fitted value.
+
+| rule | val R@10 (non-memory side) | train items in the test top-10 | test rank-1 is a train item |
+|---|---|---|---|
+| p=0.3, w = 0.25 / 0.5 / 1.0 | 0.7550 / 0.7545 / 0.7595 | 3.49 / 3.36 / 3.06 | 0.275 / 0.321 / 0.390 |
+| p=0.4, w = 0.25 / 0.5 / 1.0 | 0.7370 / 0.7405 / 0.7480 | 4.10 / 3.89 / 3.49 | 0.471 / 0.515 / 0.582 |
+| p=0.5, w = 0.25 / 0.5 / 1.0 | 0.7170 / 0.7220 / 0.7325 | 4.66 / 4.39 / 3.90 | 0.660 / 0.700 / 0.762 |
+| fixed split: 3 train + 7 non-train (w=0.5) | 0.7630 | 3 | - |
+| fixed split: 5 train + 5 non-train (w=0.5) | 0.7195 | 5 | - |
+
+- Against the current rule (0.6705) the non-memory side gains 7.8 points at p=0.4, w=1.0 and 9.3 points with the 3 + 7 split.
+- The memory side cannot be measured locally. Break-even: with a memory share of 0.4, the two-case rule (p=0.4, w=1.0) beats the current rule unless memory-side R@10 falls by more than ~11.6 points (3 + 7 split: ~13.9 points). Train items get 3.5 of the 10 places instead of 5.2.
+- Trial CSVs (7 files, 19,858 rows each) were written outside the repo; the script reproduces them byte for byte. Not submitted yet (waiting for the user's go-ahead).
+- Same probe on the final CE (train + pseudo labels; scores in `outputs/aws_results/results_1212_0853/outputs`, val not clean for this model): no review term 0.7345, current rule 0.6755, train-split items removed 0.8040, t = 1.2; two-case p=0.3 / 0.4 / 0.5 at w=0.5: 0.7595 / 0.7445 / 0.7240, p=0.4 w=1.0: 0.7460, 3 + 7 split 0.7690. Same picture as the teacher. Kaggle reference for these files: final CE, current rule, no hubness 0.75969.
+- Output files are named `2021190616_tc_p<p>_w<w>.csv` and `2021190616_tc_split<k>.csv` (tc = two-case).
+
+Kaggle (2026-12-12 21:28 KST, final CE scores, no hubness; reference = final CE with the current rule, no hubness, 0.75969):
+
+| file | val R@10 (non-memory side) | train items in the test top-10 | Kaggle | vs 0.75969 |
+|---|---|---|---|---|
+| `tc_p0.3_w0.5` | 0.7595 | 3.39 | 0.76281 | +0.31 |
+| `tc_p0.4_w0.5` | 0.7445 | 3.97 | 0.77077 | +1.11 |
+| `tc_p0.5_w0.5` | 0.7240 | 4.51 | **0.77359** | +1.39 |
+| `tc_p0.4_w1.0` | 0.7460 | 3.60 | 0.76553 | +0.58 |
+| `tc_split3` (3 train + 7 non-train) | 0.7690 | 3 | 0.76090 | +0.12 |
+
+- The rule helps, but by 1.1-1.4 points, not the 3-5 hoped for. The order on Kaggle is the reverse of the order on val: the more places the non-train side gets, the less is gained.
+- Reading: what the non-memory side gains, the memory side loses almost in full when train items get fewer places. The review-to-review BM25 does not put the right train item into the first 3-4 train places often enough. The best variant keeps 4.5 train items (current rule: 5.2).
+- w=0.5 beats w=1.0 at p=0.4 (+0.5): the review-to-review score should not dominate the model score on the train side.
+- Public board = about half of the test queries, so one score has a standard error of ~0.4 points; 0.77077 vs 0.77359 is not a reliable difference.
+- With hubness on top (2026-12-12 21:34 KST): `tc_p0.5_w0.5_t2` = two-case p=0.5, w=0.5, then inverted softmax tau 2, lam 0.5 on the merged score (val 0.7355 vs 0.7240 without): Kaggle **0.78547**, against 0.78205 for the current rule with the same hubness step (+0.34, inside one standard error of the public score). Hubness adds +1.19 here (+2.24 on the current rule): the two steps overlap, both push down train items that many queries rank high.
+- Teacher (no pseudo labels), two-case p=0.5, w=0.5, t=1.1 (2026-12-12 21:55 KST): no hubness **0.76815** (current rule 0.75727, +1.09), with hubness tau 2, lam 0.5 **0.78185** (current rule 0.77721, +0.46). Val (non-memory side) 0.7220 / 0.7375. Pseudo labels add +0.36 to +0.54 under the two-case rule (0.77359 vs 0.76815, 0.78547 vs 0.78185).
+- Separate temperature for the train side (final CE, p=0.5, w=0.5, non-train side t=1.2). With one temperature the rank-1 item is a train item for 69.9% of the test queries (model without review term: 45.9%). Raising the train-side temperature t_A lowers that share and spreads train items over the top-10:
+
+| t_A | val R@10 (non-memory side) | train items in the test top-10 | test rank-1 is a train item | Kaggle |
+|---|---|---|---|---|
+| 1.2 (same as the other side) | 0.7240 | 4.51 | 0.699 | 0.77359 |
+| 2.0 | 0.7110 | 5.39 | 0.489 | 0.77379 |
+| 1.2 + hubness tau 2 | 0.7355 | 4.24 | 0.618 | 0.78547 |
+| 1.6 + hubness tau 2 | 0.7165 | 4.47 | 0.451 | 0.78618 |
+| 2.0 + hubness tau 2 | 0.7100 | 4.56 | 0.320 | **0.78628** |
+
+- No effect: +0.02 to +0.08, far inside the noise, although the share of train items at rank 1 moves from 0.70 to 0.32. Recall@10 does not react to the order inside the top-10, and the number of train items in the top-10 barely changes once hubness is applied (4.2-4.6). Kept at one temperature (simpler). See F38.
+- Teacher, settings around p=0.5, w=0.5 (all with hubness tau 2, lam 0.5; Kaggle 2026-12-12 22:01 KST):
+
+| p | w | train-side temperature | val R@10 (non-memory side) | train items in the test top-10 | Kaggle |
+|---|---|---|---|---|---|
+| 0.4 | 0.5 | 1.1 | 0.7640 | 3.90 | 0.77963 |
+| 0.5 | 0.5 | 1.1 | 0.7375 | 4.17 | 0.78185 |
+| 0.6 | 0.5 | 1.1 | 0.7125 | 4.44 | **0.78356** |
+| 0.5 | 0.25 | 1.1 | 0.7285 | 4.30 | 0.77550 |
+| 0.5 | 1.0 | 1.1 | 0.7635 | 3.87 | 0.77993 |
+| 0.5 | 0.5 | 2.0 | 0.7035 | 4.53 | 0.78114 |
+
+- A flat plateau: every setting but w=0.25 lies within 0.4 points (one standard error of the public score). p=0.6 is nominally best (+0.17 over p=0.5). The settings are not the lever; left at p=0.5, w=0.5, one temperature.
+- Next: a dense review-to-review score on the train side (`src/probes/review_dense_probe.py`, old bi-encoder `ft_bert_listwise_neg3_ep8` from `ckpt_1211_0258.zip`).
+- Open: a stronger review-to-review matcher (dense), hubness reduction on top.
+
+## bert-large-uncased cross-encoder, pilot (2026-12-12 18:54-22:09, laptop RTX 4060, `src/probes/large_local.sh`)
+
+Same recipe and budget as the bert-base pilot `tta_shuf` (pass 0): candidates hybrid_c510, review chunks <= 320, hn3f, review shuffle, first 4,000 train queries, 2 epochs, val top-30. Only the model name changes. Gradient checkpointing (8 GB GPU), 4.8 s/step, ~80 min per epoch, val scoring 34 min (bert-base on the same laptop: 1.2 s/step, 20 min per epoch, no gradient checkpointing), peak 78 C.
+
+| model | params | CE alone R@10 | CE + hybrid R@10 (w=1) | R@1 (w=1) |
+|---|---|---|---|---|
+| bert-base-uncased (`tta_shuf`, pass 0) | 110M | 0.6670 | 0.7015 | 0.3640 |
+| bert-large-uncased (`large_hn3f_shuf2`) | 336M | 0.6890 | 0.7105 | 0.3705 |
+| difference, paired bootstrap 95% | | +2.20 [+0.80, +3.60] | +0.90 [-0.20, +1.95] | +0.65 [-0.70, +1.90] |
+| base + large + hybrid (ensemble) | | | 0.7115 (+1.00 [+0.10, +1.90] over base + hybrid) | |
+
+- The larger model is clearly better alone (+2.2) but less than half of that survives the fusion with the hybrid score (+0.9, interval includes 0): the same pattern as every other reranker change (F22, F32, F35).
+- Train loss at the end of epoch 1 / 2: 1.56 / 1.23 (bert-base: 1.66 / 1.34). bert-large learns from 4,000 queries without the slow start DeBERTa had (F23).
+- Cost of a full run on the L4 (estimate: 3-4x the bert-base time; the laptop step is 4x slower, part of it from gradient checkpointing): ~11 h training + ~17 h scoring at depth 100 (5 h at depth 30) against ~12 h of budget left. Not run. See F39 / D20.
+- Hybrid weight does not change the picture (user question, 2026-12-12 22:12; same val candidates, paired bootstrap). R@10 of base / large at hybrid weight 0 / 0.1 / 0.25 / 0.5 / 0.75 / 1.0 / 1.5 / 2.0: 0.6670 / 0.6760 / 0.6890 / 0.7005 / 0.7030 / 0.7015 / 0.7045 / 0.6975 against 0.6890 / 0.7010 / 0.7055 / 0.7100 / 0.7110 / 0.7105 / 0.7075 / 0.7030. Best vs best: 0.7045 vs 0.7110 (+0.65). The gap is large only where both are low (weight <= 0.25: +1.65 to +2.50).
+- BM25 and dense weighted separately (z(CE) + a z(BM25) + b z(dense), a, b in 0-1): best base 0.7020 at (0.5, 0.5), best large 0.7095 at (0.3, 0.3), +0.75 [-0.40, +1.90]. Dense alone never passes 0.6845 / 0.6965, BM25 alone 0.6750 / 0.6975: both parts are needed, for either model.
+
+## Dense review-to-review score on the train side (2026-12-12 22:09-22:13, laptop RTX 4060, `src/probes/review_dense_probe.py`)
+
+Bi-encoder `ft_bert_listwise_neg3_ep8` (old retriever, reviews concatenated to <= 384 tokens, trained on review -> item pairs; the only bi-encoder checkpoint on the laptop). Each review set (2,000 val + 19,858 test + 20,000 train) -> one vector, 166 s. Cosine between a query's review set and every train review set, z-scored per query; used like the BM25 review-to-review z-score. Teacher scores, p=0.5, t=1.1.
+
+Label-free quality of the matcher (18k memory on both sides; val = chance level, test - val = real matches):
+
+| matcher | best match == meta rank-1: val / test (gap) | best match in meta top-10: val / test (gap) |
+|---|---|---|
+| BM25 (k1=3, b=1, log query) | 0.0310 / 0.1270 (+0.096) | 0.2525 / 0.3835 (+0.131) |
+| dense (bi-encoder) | 0.0410 / 0.1223 (+0.081) | 0.3100 / 0.4048 (+0.095) |
+
+- BM25 and dense pick the same best match for 12.2% of the val and 19.7% of the test queries.
+- The dense matcher is not sharper than BM25: smaller gaps and a higher chance level (it puts look-alike products of the same kind on top, also when the answer is not a train item).
+
+Two-case rule with each train-side score (val R@10 = non-memory side; no / with hubness tau 2, lam 0.5):
+
+| train-side review score | val R@10 | train items in the test top-10 | Kaggle (with hubness) |
+|---|---|---|---|
+| 0.5 x BM25 (reference) | 0.7220 / 0.7375 | 4.39 / 4.17 | 0.78185 |
+| 0.25 / 0.5 / 1.0 x dense | 0.7140 / 0.7150 / 0.7195 (0.7250 / 0.7260 / 0.7345) | 4.83 / 4.75 / 4.57 | 1.0 x dense: 0.77449 (-0.74) |
+| 0.5 x BM25 + 0.25 / 0.5 x dense | 0.7245 / 0.7265 (0.7425 / 0.7450) | 4.32 / 4.24 | 0.5 + 0.5: 0.78446 (+0.26) |
+| 0.25 x BM25 + 0.5 x dense | 0.7195 (0.7370) | 4.49 | not submitted |
+
+- Kaggle (2026-12-12 22:16 KST): dense alone is worse than BM25 alone (-0.74), as the label-free gaps said; BM25 + dense is +0.26, inside the noise. The retrieval bi-encoder is not a useful review-to-review matcher. See F40.
+- Same on the final CE (train + pseudo labels; 2026-12-12 22:21 KST, hubness tau 2): 0.5 x BM25 + 0.5 x dense **0.78970**, against 0.78547 with BM25 alone (+0.42). Val (non-memory side) 0.7380 vs 0.7355. Label-free gaps on this model: BM25 +0.106, dense +0.084.
+- BM25 + dense is nominally better on both cross-encoders (+0.26 teacher, +0.42 final CE), each time about one standard error of the public score. Best so far: 0.78970.
+- Limitation of this dense score (user remark): the old bi-encoder reads the concatenated reviews up to 384 tokens only, and the median review set is 370 tokens, so close to half of the sets are compared without their last reviews, on both sides. BM25 reads everything. Part of the BM25 vs dense gap may be truncation, not the model.
+
+### Review sets as chunks, nothing cut (2026-12-12 22:30-22:51, user request; `review_dense_probe.py --units chunks --c_budget 382`)
+
+Same bi-encoder, no training. Whole reviews are packed into chunks of <= 382 tokens (1.8 chunks per set on average; 35k-36k chunks for 20k sets, 313 s on the laptop GPU, vectors kept in `outputs/ab/emb_reviews_chunks382.npz`). Set-to-set score from the chunk-pair cosines:
+- `mm`: for each chunk the best-matching chunk of the other set, averaged over the chunks, both directions averaged (MaxSim on chunks);
+- `lse`: the same with a soft maximum, tau * log(mean(exp(cos / tau)));
+- `mv`: cosine of the mean chunk vectors, i.e. the average over all chunk pairs.
+
+| review-to-review matcher | best match == meta rank-1: test - val | best match in meta top-10: test - val | Kaggle teacher (BM25 0.5 + dense 0.5, hubness) | Kaggle final CE |
+|---|---|---|---|---|
+| BM25 alone | +0.096 | +0.131 | 0.78185 | 0.78547 |
+| dense, concat <= 384 (cut) | +0.081 | +0.095 | 0.78446 | **0.78970** |
+| dense, chunks `mm` | +0.089 | +0.111 | not submitted | not submitted |
+| dense, chunks `lse` tau 0.05 (0.02) | +0.089 (+0.087) | +0.116 (+0.108) | **0.78628** | 0.78930 |
+| dense, chunks `mv` | +0.097 | +0.106 | 0.78587 | 0.78930 |
+
+- Removing the truncation improves the label-free gaps of the dense matcher (rank-1 +0.081 -> +0.089 to +0.097), to about the level of BM25. On Kaggle the chunked and the cut version are the same within noise (teacher +0.14 / +0.18, final CE -0.04).
+- The way the chunk pairs are aggregated (best pair, soft maximum, all pairs) makes no measurable difference: gaps within 0.01, Kaggle within 0.04.
+- BM25 + dense beat BM25 alone in all six submissions (+0.26 to +0.44). The submissions are not independent (same public queries, nearly the same lists), but the direction is stable: about +0.4.

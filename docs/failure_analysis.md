@@ -47,6 +47,10 @@
 | F34 | 순서 섞기로 학습한 CE의 TTA | depth 30 +0.4~0.6%p, depth 100 +0.05~0.35%p | 추정 | 3 ablation |
 | F35 | CE 앙상블 (teacher + 예전 이어붙이기 CE) | 파일럿 규모 +1.0~1.3%p → 실제 teacher에서는 0~+0.6%p | 일부 확인 | 3 ablation |
 | F36 | late interaction(ColBERT식) 재정렬 | 혼자 0.54~0.57 (CE 0.67), CE+하이브리드에 더해 0~+0.4%p | 추정 | 3 ablation (모델 계열 비교) |
+| F37 | 정답이 train 상품인 query를 먼저 골라내기 | 가장 좋은 통계도 분리 0.20 (완벽 약 0.36) | 일부 확인 | 1 Method (두 경우 규칙의 설계 이유) |
+| F38 | 두 경우 규칙에서 train 쪽 온도 따로 두기 | Kaggle +0.02~0.08%p (오차 안) | 추정 | 3 ablation |
+| F39 | bert-large CE (파일럿) | CE 혼자 +2.2%p, 하이브리드와 합치면 +0.9%p (구간이 0 포함), 비용 3~4배 | 일부 확인 | 3 ablation (모델 크기) |
+| F40 | 기존 bi-encoder로 리뷰↔리뷰 매칭 (두 경우 규칙의 train 쪽 점수) | dense만 −0.74%p, BM25 + dense +0.26%p (오차 안) | 일부 확인 | 3 ablation |
 
 ---
 
@@ -100,6 +104,11 @@
   - test 정답에는 train 상품이 섞여 있어(TA 2026-11-15) Kaggle은 오른다.
   - 같은 상품이라도 구매자가 다르면 같은 단어를 잘 안 쓴다. 리뷰↔리뷰 BM25로 확실한 짝이 나오는 test query는 우연 수준보다 약 8%만 많다.
 - 이후: 붙이지 않고 dense 리뷰↔리뷰 점수로 따로 쓰는 안을 후보로 둠(D13).
+- 추가 확인 (2026-12-12, `src/probes/two_case_probe.py`, teacher CE 깊이 100):
+  - 최종 점수에 더하는 지금 규칙(+1.0)은 정답이 train 상품이 아닌 query의 R@10을 0.7260 → 0.6705로 낮춘다(val). test top-10의 평균 5.2자리가 train 상품이다.
+  - 반대로 train 상품을 후보에서 빼면 0.7260 → 0.8010이다. train 상품은 리뷰 점수가 없어도 강한 오답으로 많이 올라온다.
+  - Kaggle 이득이 +0.7%p뿐이었던 이유: 정답이 train 상품인 query의 이득과 나머지 query의 손해(−5.5%p)가 서로 지운다(Kaggle 점수에서 역산한 추정).
+  - 대안으로 두 경우를 나눠 순위 매기는 규칙을 만들었다(D19, Kaggle 확인 전).
 - 보고서: "Appending train reviews to train items helps when the answer is a train item but pushes every other answer down (val 0.48 → 0.27); used only as a separate, lightly weighted score (+0.007 on Kaggle)."
 
 ### F7. LTR 결합기 붕괴 — 원인 확인 (핵심 실패 사례)
@@ -347,6 +356,57 @@
 - 결정: 기각. 코드와 결과는 ablation용으로 남긴다.
 - 보고서: "A late-interaction (ColBERT-style) reranker trained on the same 4,000 queries reached R@10 0.57 on its own against 0.67 for the cross-encoder and added nothing on top of cross-encoder + hybrid (+0.0 to +0.4, within noise). Token-level matching from long, noisy review sets needs more training data than the cross-encoder, which starts from BERT's sentence-pair pretraining."
 - 출처: `experiments.md` "Late interaction (ColBERT-style) reranker, pilot".
+
+### F37. 정답이 train 상품인 query를 먼저 골라내기(분류 후 따로 처리) — 분리가 절반만 됨 (2026-12-12, CPU)
+- 배경: test 정답의 약 40%(추정)는 train 상품이다. 그런 query만 골라 리뷰 매칭을 쓰고 나머지는 train 상품을 후보에서 빼면, val 기준 상한이 0.7260 → 0.8010이다(F6의 12-12 추가 항목).
+- 시도: 라벨 없이 볼 수 있는 통계 10개로 두 종류 query가 갈리는지 쟀다(`src/probes/memory_gate_probe.py`). val 정답은 train 상품이 아니므로 val 분포가 "정답이 train 상품이 아닌 query"의 기준선이다. test 분포와 val 분포의 최대 차이가 클수록 잘 갈리는 통계다. 완벽하면 차이가 train 상품 정답 비율(약 0.36)과 같아진다.
+- 결과(확인):
+  - 리뷰 매칭 1등의 z 점수 0.124, 1·2등 차이 0.091, 리뷰 매칭 1등이 기존 top-10 안인지 0.131.
+  - 가장 좋은 통계("리뷰 점수를 더한 train 상품 최고점 − 나머지 상품 최고점", 가중치 1.0)도 0.200이다. 완벽한 분리의 절반 남짓이다.
+- 원인:
+  - (추정) 같은 상품이라도 구매자가 다르면 단어가 덜 겹친다(F6). 리뷰 매칭이 뚜렷한 query는 일부뿐이고, 나머지는 우연한 매칭과 구별되지 않는다.
+  - (확인) val이 정확한 기준선이 아니다. 후보 100개 중 train 상품 수가 val은 평균 44.3개, test는 34.5개로 다르다(통계 `n_mem`의 차이 −0.291). 그래서 val로 정한 문턱을 test에 그대로 쓸 수 없다.
+- 결론: query를 한쪽으로 확정해 보내지 않는다. 잘못 보내면 그 query는 0점이 되기 때문이다. 대신 top-10 자리를 두 경우에 나눠 주는 규칙을 쓴다(D19).
+- 보고서: "A hard router (decide per query whether the answer is a train item) was not usable: the best label-free statistic separates the two query types only about half as well as a perfect one (test-val gap 0.20 against ~0.36), so we split the ten places between the two cases instead."
+- 출처: `experiments.md` "Two-case ranking with the review memory, prototype".
+
+### F38. 두 경우 규칙에서 train 쪽 온도를 따로 두기 — 효과 없음 (2026-12-12, CPU + Kaggle)
+- 배경: 두 경우 규칙(p=0.5, w=0.5)에서 test 1등이 train 상품인 query가 69.9%였다. 리뷰 점수 없는 모델의 45.9%, 추정 비율 40~45%보다 훨씬 높아서 train 쪽 1등이 과하게 평가된다고 봤다.
+- 시도: train 쪽 softmax 온도만 1.2 → 1.6 / 2.0으로 올렸다. 1등이 train 상품인 비율은 0.70 → 0.49(억제 포함 시 0.62 → 0.45 / 0.32)로 내려갔다.
+- 결과(확인, Kaggle): 억제 없음 0.77359 → 0.77379, 억제 있음 0.78547 → 0.78618 / 0.78628. 차이 +0.02~0.08%p로 오차(±0.4%p) 안이다.
+- 원인(추정): Recall@10은 top-10 안의 순서에 반응하지 않는다. 온도는 주로 1등 자리를 바꾸고, top-10에 들어가는 train 상품 수는 억제를 얹으면 4.2~4.6개로 거의 같다.
+- 결론: 온도는 하나로 둔다(더 단순함). 1등 자리가 치우친 것은 이 평가 지표에서는 문제가 되지 않는다.
+- 보고서: "Calibrating the two lists separately changed which list wins rank 1 (train items at rank 1: 70% → 32%) but not Recall@10 (+0.1), since the metric ignores the order inside the top ten."
+
+### F39. bert-large cross-encoder — 혼자는 이기지만 합치면 절반 넘게 사라지고, 비용이 예산을 넘음 (2026-12-12, 노트북)
+- 시도: 모델만 `bert-large-uncased`(336M)로 바꾸고 나머지는 bert-base 파일럿(`tta_shuf`)과 똑같이 했다(train 4,000개, 2 epoch, 후보 `hybrid_c510` top-30). 통과 기준은 실행 전에 "합친 점수 +1%p 이상"으로 정했다.
+- 결과(확인, val R@10, 같은 후보에서 paired bootstrap):
+  - CE 혼자: 0.6670 → 0.6890 (+2.20 [+0.80, +3.60]).
+  - CE + 하이브리드: 0.7015 → 0.7105 (+0.90 [−0.20, +1.95]). 기준에 조금 못 미치고 구간이 0을 포함한다.
+  - base와 large를 함께 쓰면 0.7115 (+1.00 [+0.10, +1.90]).
+- 원인:
+  - (확인) 큰 모델은 실제로 더 잘 맞힌다. 혼자 점수의 이득은 오차 밖이다.
+  - (추정) 합치면 줄어드는 이유는 다른 재정렬 개선과 같다(F22, F32, F35). 큰 모델이 새로 맞히는 query의 상당수는 하이브리드 점수가 이미 도와주던 query다.
+- 비용(추정): 노트북에서 step당 4배 느렸다. L4에서 전체 학습 약 11시간 + 깊이 100 채점 약 17시간(깊이 30이면 약 5시간). 남은 예산은 약 12시간이다.
+- 결정: 전체 학습은 하지 않는다. 기대 이득(+1%p 안팎)이 비용에 비해 작고, 지금 병목은 재정렬 모델이 아니라 train 리뷰 매칭이다(D19).
+- 보고서: "bert-large improved the cross-encoder alone by 2.2 points at pilot scale, but only 0.9 (within noise) after fusion with the hybrid score, at 3-4 times the compute; we kept bert-base."
+- 출처: `experiments.md` "bert-large-uncased cross-encoder, pilot".
+
+### F40. 검색용 bi-encoder를 리뷰↔리뷰 매칭에 그대로 쓰기 — BM25보다 못함 (2026-12-12, 노트북 + Kaggle)
+- 배경: 두 경우 규칙의 병목은 train 쪽에서 맞는 상품을 위로 올리는 리뷰 매칭의 정확도다(D19). BM25는 단어가 같아야 잡으므로, 뜻으로 비교하는 dense 매칭이 더 나을 것으로 기대했다(D13).
+- 시도: 로컬에 있는 검색용 bi-encoder(`ft_bert_listwise_neg3_ep8`, 리뷰 → 상품 설명으로 학습)로 test query의 리뷰 묶음과 train 상품의 리뷰 묶음을 각각 벡터로 만들고 cosine을 쟀다(`src/probes/review_dense_probe.py`).
+- 결과(확인):
+  - 라벨 없는 품질 지표("매칭 1등 == 모델 1등"의 test − val 차이): BM25 +9.6%p, dense +8.1%p. 우연 수준(val)은 dense가 더 높다(4.1% 대 3.1%).
+  - Kaggle(teacher, 억제 포함): BM25만 0.78185, dense만 0.77449(−0.74%p), BM25 + dense 0.78446(+0.26%p, 오차 안).
+- 원인(추정): 이 모델은 리뷰를 "상품 설명과 가까운 곳"에 놓도록 학습됐다. 그래서 같은 종류의 상품 리뷰끼리는 다 가깝게 나오고, "바로 그 상품"을 가르는 세부(특정 결함, 사용 상황)는 벡터 하나에 남지 않는다. BM25는 드문 단어가 겹치면 바로 잡는다.
+- 원인 후보 추가 (사용자 지적, 2026-12-12 22:20, 검증 안 함): 이 bi-encoder는 리뷰 5개를 이어붙여 384 token까지만 읽는다. 리뷰 묶음의 중앙값이 370 token이라 절반 가까운 묶음이 양쪽 모두 뒤쪽 리뷰가 잘린 채 비교됐다. BM25는 전부 읽는다. dense가 BM25보다 못한 것에는 모델 한계와 잘림이 섞여 있다.
+- 추가 결과 (2026-12-12 22:21): final CE 기준 BM25 + dense는 0.78970 (BM25만 0.78547, +0.42%p). 두 CE 모두에서 같은 방향(+0.26 / +0.42)이지만 각각 오차 한 칸 정도다.
+- 잘림 검증 (사용자 요청, 2026-12-12 22:51, 확인): 리뷰를 382 token 이하 묶음으로 나눠 잘리지 않게 인코딩했다(세트당 평균 1.8묶음). 라벨 없는 지표는 +8.1 → +8.9~9.7%p로 올라 BM25(+9.6)와 비슷해졌다. 그러나 Kaggle(BM25 + dense)은 이어붙이기와 같다: teacher 0.78446 → 0.78587 / 0.78628, final CE 0.78970 → 0.78930. 묶음 쌍을 합치는 방식(최고 쌍, LSE, 전부 평균)도 차이가 없다. 즉 잘림은 dense가 약한 주된 이유가 아니다. 남는 설명은 모델이 리뷰끼리 비교하도록 학습되지 않았다는 것이다(추정).
+- BM25 + dense는 여섯 번 제출 모두 BM25만보다 높았다(+0.26~0.44%p). dense 혼자는 약해도 BM25와 다른 것을 봐서 보탬이 된다.
+- 라벨 없는 지표가 Kaggle 순서(BM25 > dense)를 미리 맞혔다. 다음 매칭 모델도 제출 전에 이 지표로 먼저 거른다.
+- 다음: 리뷰끼리 비교하도록 따로 학습한 bi-encoder(리뷰 5개를 둘로 쪼갠 쌍). 사용자 결정 대기.
+- 보고서: "Reusing the retrieval bi-encoder for review-to-review matching was worse than BM25 (-0.7 points): trained to place reviews near item descriptions, it groups reviews by product type rather than by product."
+- 출처: `experiments.md` "Dense review-to-review score on the train side".
 
 ---
 
