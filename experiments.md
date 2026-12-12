@@ -706,15 +706,16 @@ Candidate rules, teacher cross-encoder, each adding one part (val = the non-memo
 | tag | rule (`final_fuse.py` arguments) | val R@10 no hubness | val R@10 hubness | test rank-1 is a train item | Kaggle |
 |---|---|---|---|---|---|
 | (submitted) | defaults: BM25 0.5 + time 0.5 (single), p 0.5 | 0.7380 | 0.7660 | 0.795 | 0.82888 |
-| m2a | `--time_model mix` | 0.7400 | 0.7710 | 0.796 | not submitted yet |
-| m2b | + `--help_w 0.5` | 0.7500 | 0.7835 | 0.835 | not submitted yet |
-| m2c | + `--cat_w 1.0` (time prior from the catalog text for the other side) | 0.7560 | 0.7940 | 0.824 | not submitted yet |
-| m2d | + `--gate const` (p per query from the label-free gate) | 0.7930 | 0.8395 | 0.615 | not submitted yet |
-| m2e | m2c + `--gate mass` (prior = the model's mass on train candidates) | 0.7845 | 0.8385 | 0.586 | not submitted yet |
-| m2f | m2d + `--outside 5` (train items outside the 100 candidates) | 0.7935 | 0.8400 | 0.605 | not submitted yet |
+| m2a | `--time_model mix` | 0.7400 | 0.7710 | 0.796 | 0.83150 |
+| m2b | + `--help_w 0.5` | 0.7500 | 0.7835 | 0.835 | 0.84046 |
+| m2c | + `--cat_w 1.0` (time prior from the catalog text for the other side) | 0.7560 | 0.7940 | 0.824 | 0.84953 |
+| m2d | + `--gate const` (p per query from the label-free gate) | 0.7930 | 0.8395 | 0.615 | 0.85356 |
+| m2e | m2c + `--gate mass` (prior = the model's mass on train candidates) | 0.7845 | 0.8385 | 0.586 | **0.85627** |
+| m2f | m2d + `--outside 5` (train items outside the 100 candidates) | 0.7935 | 0.8400 | 0.605 | 0.85557 |
 
 - The gate: mean p_q is 0.226 on val (no memory query there), 0.367 on test against the same memory (catalog share 0.36) and 0.405 against the full memory (0.40). The estimated density ratio test / val bottoms at 0.61 where a mixture with 64% non-memory queries cannot go below 0.64: roughly consistent.
 - Val can only show the non-memory side, and there every step that takes slots away from train candidates helps. Whether the memory side keeps its recall under the gate is only visible on Kaggle.
+- Kaggle (2026-12-13 00:12 KST): every step helps. Mixture time density +0.26, helpful votes +0.90, catalog time prior +0.91, gate +0.40 (prior = catalog share) or +0.67 (prior = model mass), outside candidates +0.20 on top of the constant-prior gate. Best 0.85627 (m2e), +2.74 over the file submitted an hour earlier; the public standard error is about 0.4, the steps of 0.9 are clear, those of 0.2-0.4 are not on their own. The memory side did not lose under the gate. m2e with outside candidates has not been tried.
 - With m2f an item from outside the candidates reaches the top-10 for 10% of the test queries (17% of val queries, where all of them are wrong).
 
 Dedicated review-to-review bi-encoder, arm `rm_base` (`src/review_match.py`, laptop RTX 4060, 3 epochs, 43 min, peak 76 C):
@@ -726,3 +727,68 @@ Dedicated review-to-review bi-encoder, arm `rm_base` (`src/review_match.py`, lap
 | time judge: the train candidate that meta + 0.5 BM25 + 1.0 dense ranks first has a time LLR > 0, test minus val (BM25 only: +0.158, no review score: +0.140) | - | +0.156 | +0.162 |
 
 - Training works (held-out R@1 0.07 -> 0.39) but on the real task the new model is level with BM25 and with the retrieval bi-encoder. Arm `rm_ft` (started from the retrieval bi-encoder) is still training.
+
+## Tuning around m2e and the review bi-encoder score (2026-12-13 00:27-00:35, CPU, `src/probes/fuse_grid.py`)
+
+`fuse_grid.py` computes the features once and applies several settings; it reproduces `m2e` and `m2f` byte for byte. Base = `m2e` (teacher; mixture time density; BM25 0.5, time 0.5, helpful 0.5; catalog time prior 1.0; gate with the model-mass prior; hubness tau 2, lam 0.5), one change per file. `zd` = set-to-set score of the review-to-review bi-encoder `rm_base` (chunks, LSE), z-scored like the BM25 review score (`--dense outputs/rm/emb_rm_base.npz`).
+
+| file | change from m2e | val R@10 (hubness) | Kaggle | vs m2e |
+|---|---|---|---|---|
+| m2e | - | 0.8385 | 0.85627 | |
+| m3a | + 5 train items from outside the candidates | 0.8315 | 0.85909 | +0.28 |
+| m3b | helpful weight 0.5 -> 1.0 | 0.8365 | 0.85527 | -0.10 |
+| m3c | catalog time prior 1.0 -> 2.0 | 0.8290 | 0.85567 | -0.06 |
+| m3d | time weight 0.5 -> 1.0 | 0.8380 | 0.85557 | -0.07 |
+| m3e | + review length 0.5 + verified_purchase 0.5 | 0.8380 | 0.85819 | +0.19 |
+| m3f | BM25 review weight 0.5 -> 1.0 | 0.8460 | 0.85416 | -0.21 |
+| m3g | + bi-encoder review score 0.5 | 0.8390 | 0.85899 | +0.27 |
+| m3h | + bi-encoder review score 1.0 | 0.8420 | 0.85920 | +0.29 |
+| m4b | m3a + m3h | 0.8365 | 0.86322 | +0.70 |
+| m4a | m3a + m3e + m3h | 0.8375 | **0.86554** | +0.93 |
+
+- No single change is outside the public noise (about 0.4), but the three positive ones add up when combined: +0.28, +0.19, +0.29 -> +0.93 together.
+- The weights already in use (time 0.5, helpful 0.5, catalog prior 1.0, BM25 0.5) are at or near their best: doubling any of them loses 0.06-0.21.
+- Val (non-memory side only) does not rank these files: m3f has the best val and the worst Kaggle score, m3a the reverse.
+- `rm_ft` (bi-encoder started from the retrieval bi-encoder): held-out R@1 0.377 before training (the retrieval bi-encoder itself), 0.407 / 0.421 after epochs 1 / 2; still training.
+
+### The same settings on the pseudo-label cross-encoder (2026-12-13 00:48, user request)
+
+`python src/probes/fuse_grid.py final_ce outputs/aws_results/results_1212_0853/outputs --dense outputs/rm/emb_rm_base.npz --set ...` (temperature fitted on val: 1.2).
+
+| file | setting | cross-encoder | val R@10 (hubness) | Kaggle | teacher with the same setting |
+|---|---|---|---|---|---|
+| m5b | as m2e | final CE (train + pseudo labels) | 0.8380 | 0.85718 | 0.85627 (+0.09) |
+| m5a | as m4a | final CE (train + pseudo labels) | 0.8370 | **0.86927** | 0.86554 (+0.37) |
+
+- The pseudo-label cross-encoder is ahead in both pairs, as in every earlier pair but one (0.75969 vs 0.75727, 0.78205 vs 0.77721, 0.78547 vs 0.78185, 0.78970 vs 0.78446, 0.82818 vs 0.82656), by 0.1-0.5. Each difference is within the public noise; the direction is consistent.
+
+### Second review bi-encoder arm `rm_ft` (finished 2026-12-13 00:59; started from the retrieval bi-encoder, 3 epochs, 43 min, peak 78 C)
+
+| check | BM25 | `rm_base` | `rm_ft` |
+|---|---|---|---|
+| held-out 2 + 3 split, R@1 / R@10 | - | 0.393 / 0.746 | 0.377 / 0.755 before training -> 0.424 / 0.769 |
+| best review match == meta rank-1, test minus val | +0.0960 | +0.0955 | +0.1007 |
+| best review match in the meta top-10, test minus val | +0.1310 | +0.1221 | +0.1083 |
+
+- Kaggle (2026-12-13 01:13, final CE, the `m5a` setting): `rm_base` 0.86927 (m5a), `rm_ft` **0.86947** (m6a), the two averaged 0.86816 (m6b). The three are the same within noise: the second encoder and the average add nothing.
+- `rm_ft` is level with `rm_base` and BM25 on the label-free checks. Files with the best setting (`m5a`) were built as: `m6a` (rm_ft instead of rm_base; top-10 set differs from m5a in 21% of the rows) and `m6b` (the two encoders averaged; 16%), both in `outputs/aws_results/results_1212_0853/outputs/submissions/`.
+- Facts behind the helpful-vote signal (train reviews): 32.5% have 0 votes, 22.8% have 5 or more. If 4 reviews of an item all have 0 votes, the 5th has 0 votes 82% of the time (32.7% overall); if 4 all have >= 5 votes, the 5th has >= 5 votes 91% of the time (22.8% overall). Correlation of an item's mean log votes with its median review year: -0.29.
+
+## Catalog text -> review time: ridge vs MLP vs fine-tuned BERT (2026-12-13 01:13-01:28, laptop RTX 4060, `src/probes/cat_time_models.py`)
+
+All fitted on the 18,000 train-split items (target: median timestamp of the item's 5 train reviews, in years), tested on the 2,000 val items. Downstream: val R@10 of `meta + beta * Lcat` with the train-split items removed (teacher; 0.8010 without the prior). Residual densities here come from the val residuals of each model (the ridge inside `two_case.py` uses 5-fold out-of-fold residuals instead: 0.8110 at beta 1).
+
+| model | val R2 | residual std (y) | mean abs. error (y) | val R@10, beta 1.0 | beta 1.5 |
+|---|---|---|---|---|---|
+| ridge on TF-IDF (1-2 grams, 400k features) | 0.484 | 2.35 | 1.79 | 0.8110 | 0.8115 |
+| MLP on the same TF-IDF (256 -> 64 -> 1, epoch picked on 2,000 held-out train items) | 0.479 | 2.36 | 1.78 | 0.8125 | 0.8150 |
+| bert-base-uncased, mean pooling + linear head, 3 epochs, <= 256 tokens (10 min) | 0.525 | 2.26 | 1.67 | 0.8195 | 0.8210 |
+| average ridge + MLP | 0.492 | 2.33 | 1.77 | 0.8105 | 0.8120 |
+| average BERT + ridge | 0.565 | 2.16 | 1.63 | 0.8170 | 0.8205 |
+| average BERT + MLP | 0.566 | 2.16 | 1.62 | 0.8150 | 0.8170 |
+| average of the three | 0.556 | 2.18 | 1.65 | 0.8150 | 0.8165 |
+
+- The MLP equals ridge (same input, 18,000 examples: nothing for the extra capacity to learn; its held-out loss is best after 2 epochs). BERT reads the text itself and is better (R2 0.525; 0.509 / 0.546 / 0.519 after epochs 1 / 2 / 3, so about +-0.02 of noise).
+- Averaging BERT with a TF-IDF model gives the best R2 (0.565): the two make different errors. Ridge + MLP barely moves (0.492): the same errors.
+- Downstream the BERT-based priors are 0.5-1.0 points above ridge (10-20 of 2,000 queries); the differences among them are noise.
+- First run: the BERT part stopped at step 1 with a dtype error (linear head inside autocast, loss outside); fixed by pooling in float32 outside the autocast block. The keep-awake call of these two runs failed (PowerShell parsed 0x80000003 as a negative int); the runs finished anyway.

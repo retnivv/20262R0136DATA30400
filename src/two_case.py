@@ -158,10 +158,33 @@ class FieldModel:
         return f"{self.name}: weights {np.round(self.w, 3).tolist()} | leave-one-out log-lik {self.ll:+.4f} (overall distribution only {self.ll_bg:+.4f})"
 
 
-def memory_features(queries, src, idx, pos, n_items, tm, fms, shortlist=0):
+def dense_rows(Eq, oq, Em, om, tau=0.05):
+    """Set-to-set score of a review bi-encoder: Eq / Em = unit vectors of the review chunks of the queries / the
+    memory items, oq / om = the set each chunk belongs to (sorted). For every chunk the soft maximum
+    (tau * log-mean-exp of cosine / tau) over the chunks of the other set, averaged over the chunks, both directions
+    averaged. rows(s, e) -> (queries s..e, n memory items)."""
+    cq, cm = np.bincount(oq), np.bincount(om)
+    qs, ms = np.concatenate([[0], np.cumsum(cq)]), np.cumsum(cm) - cm
+
+    def rows(s, e):
+        out = []
+        for a in range(s, min(e, len(cq)), 500):
+            b = min(a + 500, e, len(cq))
+            ex = np.exp(Eq[qs[a]:qs[b]] @ Em.T / tau)
+            loc = qs[a:b] - qs[a]
+            best_m = tau * np.log(np.add.reduceat(ex, ms, axis=1) / cm[None, :])
+            best_q = tau * np.log(np.add.reduceat(ex, loc, axis=0) / cq[a:b, None])
+            out.append((np.add.reduceat(best_m, loc, axis=0) / cq[a:b, None] + np.add.reduceat(best_q, ms, axis=1) / cm[None, :]) / 2)
+        return np.vstack(out)
+    return rows
+
+
+def memory_features(queries, src, idx, pos, n_items, tm, fms, shortlist=0, dense=None):
     """Evidence of every query against the review sets of the items in src (the memory).
     Returns mem (item mask), cand {feature: (nq, n_cand)} at the candidate positions (0 for items without reviews) and,
-    with shortlist > 0, the same for the `shortlist` memory items with the best ZR (short_idx, short)."""
+    with shortlist > 0, the same for the `shortlist` memory items with the best ZR (short_idx, short).
+    dense: list of (Eq, oq, Em, om) chunk vectors of review bi-encoders (see dense_rows); feature "zd" = their
+    set-to-set score, z-scored over all memory items like ZR, averaged over the encoders."""
     bm = BM25(3.0, 1.0).fit([query_text(q) for q in src])
     qm = bm.query_matrix([query_text(q) for q in queries], "log")
     item = np.array([pos[q["item_id"]] for q in src])
@@ -172,7 +195,8 @@ def memory_features(queries, src, idx, pos, n_items, tm, fms, shortlist=0):
     Tq, Tm = review_times(queries), review_times(src)
     fq = {f: m.index(queries) for f, m in fms.items()}
     ftab = {f: m.table(src) for f, m in fms.items()}
-    names = ["zr", "time"] + list(fms)
+    names = ["zr", "time"] + list(fms) + (["zd"] if dense else [])
+    drows = [dense_rows(*d) for d in dense or []]
     cand = {k: np.zeros(idx.shape, np.float32) for k in names}
     short = {k: np.zeros((len(queries), shortlist), np.float32) for k in names}
     short_idx = np.zeros((len(queries), shortlist), np.int64)
@@ -180,12 +204,19 @@ def memory_features(queries, src, idx, pos, n_items, tm, fms, shortlist=0):
         e = s + 1000
         m = (qm[s:e] @ bm.W).toarray()
         zr = (m - m.mean(1, keepdims=True)) / (m.std(1, keepdims=True) + 1e-6)
+        if dense:
+            zd = 0
+            for rows in drows:
+                m = rows(s, e)
+                zd = zd + (m - m.mean(1, keepdims=True)) / (m.std(1, keepdims=True) + 1e-6) / len(drows)
 
         def at(cols):
             tq = np.repeat(Tq[s:e][:, None, :], cols.shape[1], 1)
             d = {"zr": np.take_along_axis(zr, cols, 1), "time": tm.log_ratio(tq, Tm[cols])}
             for f in fms:
                 d[f] = sum(ftab[f][fq[f][s:e, i][:, None], cols] for i in range(5))
+            if dense:
+                d["zd"] = np.take_along_axis(zd, cols, 1)
             return d
 
         c = idx[s:e]
@@ -239,6 +270,9 @@ class CatalogTime:
         return l1[b] - l0[b]
 
 
+TEXT = ("zr", "zd")  # z-scores on the scale of meta (divided by t with it); the other features are log ratios
+
+
 def lsm(x, mask, t):
     """log-softmax of x / t over the masked candidates of each row"""
     x = np.where(mask, x / t, -np.inf)
@@ -254,13 +288,16 @@ def lse(x):
 
 
 def two_case(meta, idx, F, t, w, p=0.5, cat_w=0.0, lcat=None, outside=0, rho=0.0):
-    """Scores of the two-case rule. w = {"zr": weight of ZR, "time" / "help" / ...: weights of the LLR features}.
+    """Scores of the two-case rule. w = {"zr" / "zd": weights of the text z-scores (BM25 / bi-encoder),
+    "time" / "help" / ...: weights of the LLR features}.
     Returns score (nq, n_cand + outside), the item index of every column, the gate statistic D and the prior mass
     of the A side."""
     mc = F["mem"][idx]
     sA = meta + w.get("zr", 0.0) * F["cand"]["zr"]
+    if w.get("zd"):
+        sA = sA + w["zd"] * F["cand"]["zd"]
     for f, wf in w.items():
-        if f != "zr" and wf:
+        if f not in TEXT and wf:
             sA = sA + t * wf * F["cand"][f]
     sB = meta + t * cat_w * lcat if cat_w else meta
     lp = meta / t - lse(meta / t)
@@ -268,7 +305,7 @@ def two_case(meta, idx, F, t, w, p=0.5, cat_w=0.0, lcat=None, outside=0, rho=0.0
     ext, mask_a, mask_b = idx, mc, ~mc
     pa, pb = m_a, 1 - m_a
     if outside:
-        E = w.get("zr", 0.0) * F["short"]["zr"] / t + sum(wf * F["short"][f] for f, wf in w.items() if f != "zr" and wf)
+        E = sum(wf * F["short"][f] / (t if f in TEXT else 1) for f, wf in w.items() if wf)
         E = np.where((F["short_idx"][:, :, None] == idx[:, None, :]).any(2), -np.inf, E)
         o = np.argsort(-E, 1)[:, :outside]
         n_out = F["mem"].sum() - mc.sum(1, keepdims=True)
