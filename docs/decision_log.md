@@ -289,6 +289,13 @@
   - 리뷰를 나눠 흉내 내는 방법은 D3에서 효과를 9배 부풀렸고 LTR이 Kaggle 0.52로 무너졌다.
   - GPT 가짜 리뷰는 metadata를 말투만 바꾼 것이라 이득이 없었다(D1).
 
+### D16. 최종 run 중간 결과와 TTA 재실험 (2026-12-12)
+
+- clean 버전(teacher CE, pseudo label·인기상품 억제 없음): val 0.7260(depth 100, w 1.0), **Kaggle 0.75727**. 예전 최고(0.75556, pseudo label + 억제)보다 높다.
+- 같은 teacher에 억제만 더함(`final_fuse.py --tag teacher_hub`, AWS terminal에서 실행): τ=2 **0.77721**, τ=4 0.77298. τ=2가 두 모델에서 모두 낫다 → 저장소 기본 `PRIMARY`를 2:0.5로 바꾸는 것을 run이 끝난 뒤 검토.
+- TTA 재실험 (사용자 요청 12:10, 로컬 GPU): 예전 TTA(F 참조, pilot_b)는 고정 순서로 학습한 모델이었다. 지금 CE는 순서 섞기로 학습하므로 다시 잰다. `src/probes/tta_shuf_local.sh`: 최종 CE 레시피를 train 4,000개·2 epoch로 작게 학습 → val depth 30에서 순서 6개, depth 100에서 순서 3개를 채점해 평균. 12:18 시작, 약 16:40 끝 예상.
+  - 효과가 있어도 AWS test 적용 비용이 크다: depth 100 test 채점 1회가 L4에서 약 4시간이라 순서 하나 추가마다 약 4시간(약 $5.4).
+
 ### TA에게 물을 것 (미해결)
 1. test 리뷰를 라벨 없이 self-training(pseudo-labeling)에 써도 되는지 (D9)
 2. MS MARCO로 학습한 checkpoint(예: `cross-encoder/ms-marco-*`)를 써도 되는지 (D5)

@@ -3,6 +3,8 @@
 # Works on a stopped run too: uses whatever passes exist.
 # usage: python tta_compare.py REPO AB_DIR NAME [REF_NAME]
 #   REF_NAME: an earlier run of the same model without TTA, to check that pass 0 reproduces it
+#   TTA_CANDS=<prefix> (env): candidate file the model was scored on (default hybrid_bert)
+import os
 import sys
 from pathlib import Path
 import numpy as np
@@ -23,7 +25,7 @@ while (AB / "cands" / f"{name}_val_tta{len(passes)}.npy").exists():
 if not passes:
     sys.exit("no TTA passes found")
 D = passes[0].shape[1]
-c = np.load(AB / "cands" / "hybrid_bert_val.npz")
+c = np.load(AB / "cands" / f"{os.environ.get('TTA_CANDS', 'hybrid_bert')}_val.npz")
 idx = c["idx"][:, :D]
 a = float(c["alpha"])
 hyb = a * c["bm25"][:, :D] + (1 - a) * c["dense"][:, :D]
@@ -37,7 +39,7 @@ def r10(ce, w):
 
 
 def line(label, ce):
-    best = max((r10(ce, w), w) for w in (0.5, 1.0, 2.0))
+    best = max((r10(ce, w), w) for w in (0.25, 0.5, 1.0, 2.0))
     return f"{label:34s} CE alone {r10(ce, 0.0):.4f}   CE+hybrid {best[0]:.4f} (w={best[1]})"
 
 

@@ -399,3 +399,41 @@ In the base, **44.5% of test queries share their rank-1 item with another test q
 - Earlier (12-10, `dual_softmax_probe.py`) the same idea was dropped after +0.85 on val; the gain is a test-pool effect (19,858 queries over 50k items).
 - 8 Kaggle submissions were used to pick tau/lam; the public board is part of the test set, so the choice may overfit it a little. Stop tuning here.
 
+
+## Final pipeline run (`run_final.sh`, AWS ku-bda-04, started 2026-12-12 00:17 KST)
+
+Candidates `hybrid_c510` (top-100). CE: bert-base, chunks <= 320, hn3f, review shuffle, 3 fixed epochs, full train (18,000).
+
+| model | val R@10 (depth 30, w=1) ep 1 / 2 / 3 | chosen depth, w | val R@10 | Kaggle |
+|---|---|---|---|---|
+| teacher = **clean** (no pseudo labels, no hubness) | 0.7170 / 0.7150 / 0.7160 | 100, 1.0 | 0.7260 | 0.75727 (2026-12-12) |
+| teacher + hubness tau 2, lam 0.5 (`--tag teacher_hub`, no pseudo labels) | same model | 100, 1.0 | - | **0.77721** (2026-12-12) |
+| teacher + hubness tau 4, lam 0.5 | same model | 100, 1.0 | - | 0.77298 (2026-12-12) |
+| old pipeline st_final, no hubness (12-10) | - | 100 | 0.7000 | 0.73270 |
+| old pipeline + hubness tau 2, lam 0.5 | - | 100 | 0.7010 | 0.75556 |
+
+- Hubness on the clean teacher: +2.0 (tau 2) / +1.6 (tau 4) on Kaggle; vs the clean file, rank-1 changed for 19.3% / 23.7% of test queries, top-10 overlap 8.06 / 7.73. tau 2 again beats tau 4, as with the old pipeline (0.75556 vs 0.75385).
+- Depth matters now: best val per depth 0.7160 (30) / 0.7195 (50) / 0.7260 (100). The old concat CE was flat (0.6950 / 0.6980 / 0.7000).
+- The clean version beats the old pipeline with pseudo labels and hubness, using neither. +2.46 Kaggle over the old no-hub base, in line with +2.6 on val.
+- Val 0.7260 is the best of 21 (depth, w) settings, so it may be 0.3-0.5 optimistic.
+- Teacher took 8 h 25 min: training ~3 h 20 min, val + test scoring at depth 100 ~5 h.
+- Pseudo labels from the teacher: margin 2.25, val precision 90.1%, 340 val + 3,481 test labels (~345 test labels expected wrong).
+- Final CE (train + pseudo, 5,456 steps/epoch): ep 1 val 0.7110 at depth 30, w=1 (teacher 0.7170). Its val is not a clean comparison: 340 val queries are in its training data via pseudo labels.
+
+## TTA on a cross-encoder trained with review shuffling (2026-12-12, laptop RTX 4060, `src/probes/tta_shuf_local.sh`)
+
+Small copy of the final CE recipe (hybrid_c510, chunks <= 320, hn3f, `--train_shuffle`), first 4,000 train queries, 2 epochs (training + 6 val passes: 12:18-14:09). Val 2,000 queries, depth 30; pass 0 = original review order.
+
+| | CE alone R@10 | CE + hybrid R@10 (w=1) |
+|---|---|---|
+| single order, pass 0 | 0.6670 | 0.7015 |
+| single orders 0-5 (range) | 0.6560-0.6670 | 0.6965-0.7020 (mean 0.7001) |
+| average of 2 orders | 0.6640 | 0.7055 |
+| average of 3 orders | 0.6645 | 0.7050 |
+| average of 4 orders | 0.6685 | 0.7065 |
+| average of 5 orders | 0.6670 | 0.7075 |
+| average of 6 orders | 0.6675 | 0.7055 |
+
+- Training with shuffling did not make the CE order-invariant: the CE top-1 still changes for 27-29% of queries between two orders (29.8% for the fixed-order model of 12-11).
+- Unlike the fixed-order model (pilot_b: +0.05 fused), averaging orders now helps the fused score: +0.4 over pass 0 and +0.5 over the mean single order, already at 2 orders, flat after that. Small: about half of one val standard error (~1.0 point), though a paired comparison is less noisy.
+- Depth 100 check (3 orders) running.
