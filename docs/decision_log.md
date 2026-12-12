@@ -296,6 +296,13 @@
 - TTA 재실험 (사용자 요청 12:10, 로컬 GPU): 예전 TTA(F 참조, pilot_b)는 고정 순서로 학습한 모델이었다. 지금 CE는 순서 섞기로 학습하므로 다시 잰다. `src/probes/tta_shuf_local.sh`: 최종 CE 레시피를 train 4,000개·2 epoch로 작게 학습 → val depth 30에서 순서 6개, depth 100에서 순서 3개를 채점해 평균. 12:18 시작, 약 16:40 끝 예상.
   - 효과가 있어도 AWS test 적용 비용이 크다: depth 100 test 채점 1회가 L4에서 약 4시간이라 순서 하나 추가마다 약 4시간(약 $5.4).
 
+### D17. 최종 제출은 리뷰 순서 2개 평균(TTA) (사용자 결정, 2026-12-12 16시)
+
+- 로컬 결과(F34): depth 100에서 +0.05~0.35점으로 작다. 그래도 순서 앙상블이라 private leaderboard에서 유리할 수 있다는 사용자 판단으로 최종 제출에 쓴다.
+- 코드: `run_tta.sh`(새로 만듦). run_final.sh의 CE 점수를 pass 0으로 재사용하고 다른 순서 1개만 더 채점한다. 이어서 같은 fusion을 적용해 `teacher_tta`(teacher CE)와 `final_tta`(final CE) 파일을 만든다. 대표 파일은 τ=2, λ=0.5다(두 모델 모두 Kaggle에서 τ=2가 더 나았다).
+- AWS: `aws_one_cell.py`에서 `RUN_FINAL = False`, `RUN_TTA = True`, `TTA_CES = "final_teacher"`(기본)로 바꿨다. CE 하나당 약 4.5시간(약 $6). final CE가 Kaggle에서 더 나으면 `TTA_CES = "final_teacher final_ce"`(약 9시간)로 둘 다 한다.
+- `run_final.sh`의 `PRIMARY=4:0.5`는 지금 돌고 있는 run과 같게 두려고 바꾸지 않았다.
+
 ### TA에게 물을 것 (미해결)
 1. test 리뷰를 라벨 없이 self-training(pseudo-labeling)에 써도 되는지 (D9)
 2. MS MARCO로 학습한 checkpoint(예: `cross-encoder/ms-marco-*`)를 써도 되는지 (D5)

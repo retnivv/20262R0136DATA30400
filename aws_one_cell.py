@@ -17,7 +17,12 @@ TAG = "bert"                      # goes into every output name: dense_bert_*, f
 # Steps whose output is already on this disk are skipped (bi + hyb are there on the account of run 3; on a new
 # account upload hybrid_c510_{train,val,test}.npz into SageMaker/ (next to the notebook) first, or the
 # bi-encoder is retrained, ~1.5 h).
-RUN_FINAL = True                  # ~10-16 h on one L4 (two cross-encoders, 3 epochs each; test time grows with depth)
+RUN_FINAL = False                 # (12-11 night run, done) ~10-16 h on one L4 (two cross-encoders, 3 epochs each)
+# 12-12: test-time augmentation for the final submission (run_tta.sh, after run_final.sh on this disk): the CE
+# scores val + test again with the reviews in a second order and the two are averaged; ~4.5 h per CE at depth 100
+RUN_TTA = True
+TTA_CES = "final_teacher"         # "final_teacher final_ce" = both (~9 h); tags teacher_tta / final_tta
+TTA_K = 2                         # review orders averaged (pass 0 = run_final.sh's scores, so 1 extra pass)
 FINAL_STEPS = "bi hyb teacher pseudo final fuse"
 CE_EPOCHS = 3                     # both cross-encoders, fixed (same schedule for clean and final; pilots used 2)
 DEPTHS = "30 50 100"              # val picks the rerank depth; test is scored at that depth only (30: ~1.3 h,
@@ -178,6 +183,9 @@ if RUN_BI_C510:
 if RUN_FINAL:
     jobs.append(("run_final", f"PYTHON={sys.executable} BI_SHUF={int(BI_SHUF)} CE_EPOCHS={CE_EPOCHS} HUB='{HUB}' "
                               f"PRIMARY={PRIMARY} DEPTHS='{DEPTHS}' bash run_final.sh {DATA} {STUDENT_ID} '{FINAL_STEPS}'"))
+if RUN_TTA:
+    jobs.append(("run_tta", f"PYTHON={sys.executable} CES='{TTA_CES}' K={TTA_K} HUB='2:0.5 4:0.5' PRIMARY=2:0.5 "
+                            f"bash run_tta.sh {DATA} {STUDENT_ID}"))
 if RUN_SELF_TRAIN:
     # the same script graders run, so this run and the submitted code cannot drift apart
     jobs.append(("run_self_train", f"PYTHON={sys.executable} bash run_self_train.sh {DATA} {STUDENT_ID}"))
@@ -231,6 +239,11 @@ if RUN_PILOTS:
             raise SystemExit(f"outputs/cands/hybrid_bert_{s}.npz missing -> pilots need the hybrid candidates")
     if "--clean_text" not in (REPO / "src/rerank.py").read_text():
         raise SystemExit("src/rerank.py is the old version -> rerun and paste the GitHub token")
+if RUN_TTA:
+    for ce in TTA_CES.split():
+        for f in (f"outputs/ckpt/{ce}/model.pt", f"outputs/cands/{ce}_val_scores.npz", f"outputs/cands/{ce}_test_scores.npz"):
+            if not (REPO / f).exists():
+                raise SystemExit(f"{f} missing -> run_tta.sh needs the finished run_final.sh outputs on this disk")
 print("jobs:", ", ".join(n for n, _ in jobs))
 
 for name, cmd in jobs:
@@ -245,7 +258,9 @@ for flag, summary in ((RUN_PILOTS, REPO / "outputs" / "pilot" / "summary.txt"),
                       (RUN_BI_C510, REPO / "outputs" / "ep2" / "summary.txt"),
                       (RUN_BI_C510, REPO / "outputs" / "logs" / "cands_compare_c510.txt"),
                       (RUN_FINAL, REPO / "outputs" / "logs" / "clean_fuse.log"),
-                      (RUN_FINAL, REPO / "outputs" / "logs" / "final_fuse.log")):
+                      (RUN_FINAL, REPO / "outputs" / "logs" / "final_fuse.log"),
+                      (RUN_TTA, REPO / "outputs" / "logs" / "teacher_tta_fuse.log"),
+                      (RUN_TTA, REPO / "outputs" / "logs" / "final_tta_fuse.log")):
     if flag and summary.exists() and summary.stat().st_mtime >= RUN_START:
         print(summary.read_text())
 for log in sorted(glob.glob(str(REPO / "outputs" / "logs" / "*.log"))):
@@ -272,6 +287,8 @@ with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(REPO / "run_pilots.sh", "run_pilots.sh")   # the exact settings of this run
     if RUN_FINAL:
         z.write(REPO / "run_final.sh", "run_final.sh")
+    if RUN_TTA:
+        z.write(REPO / "run_tta.sh", "run_tta.sh")
     if RUN_BI_C510:
         z.write(REPO / "run_bi_c510.sh", "run_bi_c510.sh")
         ret = REPO / "outputs/ckpt/ft_bert_c510/retriever.json"

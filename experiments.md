@@ -436,4 +436,13 @@ Small copy of the final CE recipe (hybrid_c510, chunks <= 320, hn3f, `--train_sh
 
 - Training with shuffling did not make the CE order-invariant: the CE top-1 still changes for 27-29% of queries between two orders (29.8% for the fixed-order model of 12-11).
 - Unlike the fixed-order model (pilot_b: +0.05 fused), averaging orders now helps the fused score: +0.4 over pass 0 and +0.5 over the mean single order, already at 2 orders, flat after that. Small: about half of one val standard error (~1.0 point), though a paired comparison is less noisy.
-- Depth 100 check (3 orders) running.
+
+Depth 100 (same model, 3 orders, 14:09-16:05):
+
+| | CE alone R@10 | CE + hybrid R@10 (best w) |
+|---|---|---|
+| single orders 0 / 1 / 2 | 0.6125 / 0.6125 / 0.6115 | 0.7090 / 0.7075 / 0.7060 (w=2) |
+| average of 2 orders | 0.6265 | 0.7110 (w=1) |
+| average of 3 orders | 0.6235 | 0.7080 (w=2) |
+
+- At depth 100 the gain shrinks to +0.05 to +0.35 and does not grow with more orders; the CE top-1 changes for 30-32% of queries between orders. Each extra order is one more full test pass at depth 100 (~4 h on the L4). Used anyway for the final submission with 2 orders (`run_tta.sh`, user decision: an ensemble over orders may be steadier on the private board). See F34.

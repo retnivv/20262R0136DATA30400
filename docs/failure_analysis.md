@@ -307,6 +307,14 @@
 - 남은 가설(사용자 제안): epoch을 늘려 과적합이 생기면 섞기가 효과를 낼 수 있다. bi-encoder 전체 학습은 epoch 2 이후 val이 떨어졌다(0.5325 → 0.5065). CE 4 epoch 비교로 확인할 수 있다.
 - 보고서: "Shuffling the review order did not help the cross-encoder at 1 or 2 epochs (0.6970 vs 0.6965): with review chunks almost every review is already read, and two passes over 4,000 queries do not overfit yet."
 
+### F34. 순서 섞기로 학습한 CE에서도 TTA는 depth 100에서 거의 효과가 없다 (2026-12-12, 노트북)
+- 시도: 최종 CE 레시피(hybrid_c510, 묶음 320, hn3f, 순서 섞기)를 train 4,000개·2 epoch로 작게 학습한 뒤, val에서 리뷰 순서 여러 개로 채점해 CE 점수를 평균(`src/probes/tta_shuf_local.sh`). 예전 TTA(F 표 pilot_b)는 고정 순서로 학습한 모델이었다.
+- 결과(확인): depth 30에서는 순서 2~6개 평균이 원래 순서보다 +0.4~0.6점(0.7015 → 0.7055~0.7075). 그러나 실제 최종 설정인 depth 100에서는 순서 하나 0.7060~0.7090(평균 0.7075), 2개 평균 0.7110, 3개 평균 0.7080으로 +0.05~+0.35점에 그쳤고 순서 수를 늘려도 일관되게 오르지 않았다.
+- 순서를 바꾸면 CE 1위가 27~32% query에서 바뀐다(확인). 섞어서 학습해도 모델이 순서에 둔감해지지 않았다.
+- 원인(추정, 검증 안 함): depth 100에서는 하이브리드 가중치가 커서(w 1~2) CE 점수의 순서 잡음이 최종 순위에 덜 반영된다. TTA가 줄이는 오류를 하이브리드 점수가 이미 상당 부분 덮는다(F 표 pilot_b 해석과 같은 방향).
+- 결정(사용자, 2026-12-12 16시): 그래도 최종 제출은 순서 2개 평균으로 낸다. 순서 앙상블이라 private leaderboard에서 더 안정적일 수 있다는 판단(추정). `run_tta.sh`(pass 0 재사용, 1회 추가 채점)로 AWS에서 실행한다. 참고로 Claude는 비용 대비 이득이 작다고 보았다: test depth 100 채점 1회가 L4에서 약 4시간이라, 순서 하나 추가에 +4시간·약 $5.4를 쓰고 val 오차 범위 안의 이득만 기대된다.
+- 보고서: "Averaging the cross-encoder over several review orders (test-time augmentation) gave +0.4 at depth 30 but only +0.05 to +0.35 at depth 100, the depth used in the final system, while each extra order costs one more full test pass (~4 GPU hours); it was not used."
+
 ---
 
 ## 보고서 4장 case study 후보 (실제 query 예시는 나중에 뽑기)
