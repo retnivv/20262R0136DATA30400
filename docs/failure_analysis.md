@@ -44,6 +44,9 @@
 | F31 | bi-encoder BM25 오답 빼기(`_inb`), 순서 섞기(`_shuf`) | inb: dense 최고인데 하이브리드 R@30 −4.5%p / shuf: 변화 없음 | 확인 (구조) | 2 Training (hard negative의 역할) |
 | F32 | 리뷰를 자르지 않는 bi-encoder(`ft_bert_c510`) 전체 학습 → CE까지 | dense +1.35%p, 최종 R@10 0.6965 vs 0.6970 (같음) | 추정 | 3 ablation (설계 선택 근거) |
 | F33 | CE 리뷰 순서 섞기 (2 epoch, 빼기 없음) | 최종 +0.05%p, CE 혼자 0 | 추정 | 2 Training (augmentation) |
+| F34 | 순서 섞기로 학습한 CE의 TTA | depth 30 +0.4~0.6%p, depth 100 +0.05~0.35%p | 추정 | 3 ablation |
+| F35 | CE 앙상블 (teacher + 예전 이어붙이기 CE) | 파일럿 규모 +1.0~1.3%p → 실제 teacher에서는 0~+0.6%p | 일부 확인 | 3 ablation |
+| F36 | late interaction(ColBERT식) 재정렬 | 혼자 0.54~0.57 (CE 0.67), CE+하이브리드에 더해 0~+0.4%p | 추정 | 3 ablation (모델 계열 비교) |
 
 ---
 
@@ -314,6 +317,36 @@
 - 원인(추정, 검증 안 함): depth 100에서는 하이브리드 가중치가 커서(w 1~2) CE 점수의 순서 잡음이 최종 순위에 덜 반영된다. TTA가 줄이는 오류를 하이브리드 점수가 이미 상당 부분 덮는다(F 표 pilot_b 해석과 같은 방향).
 - 결정(사용자, 2026-12-12 16시): 그래도 최종 제출은 순서 2개 평균으로 낸다. 순서 앙상블이라 private leaderboard에서 더 안정적일 수 있다는 판단(추정). `run_tta.sh`(pass 0 재사용, 1회 추가 채점)로 AWS에서 실행한다. 참고로 Claude는 비용 대비 이득이 작다고 보았다: test depth 100 채점 1회가 L4에서 약 4시간이라, 순서 하나 추가에 +4시간·약 $5.4를 쓰고 val 오차 범위 안의 이득만 기대된다.
 - 보고서: "Averaging the cross-encoder over several review orders (test-time augmentation) gave +0.4 at depth 30 but only +0.05 to +0.35 at depth 100, the depth used in the final system, while each extra order costs one more full test pass (~4 GPU hours); it was not used."
+
+### F35. CE 앙상블: 파일럿에서는 이득, 실제 teacher에서는 거의 사라짐 (2026-12-12, CPU)
+- 시도: 기존 val 점수 파일만으로 CE 여러 개의 점수를 z-평균한 뒤 하이브리드와 합쳤다(새 학습 없음). 비교는 2,000 query의 짝지은 bootstrap.
+- 결과(확인):
+  - 파일럿 규모(train 4,000개 묶음 CE 기준 0.6945): 같은 레시피 변형 3개 평균 +0.75%p(구간이 0 포함), 예전 이어붙이기 CE(`rerank_bert`, train 전체)와 평균 **+1.25%p**(구간 +0.20 ~ +2.30). 두 CE의 1등은 61% query에서 다르다(같은 레시피끼리는 39~41%).
+  - 실제 teacher(val 0.7160 / 0.7195 / 0.7260, 깊이 30 / 50 / 100): `rerank_bert`를 더하면 −0.05 / +0.40 / +0.05%p, pseudo label로 학습한 `st_final`을 더하면 +0.55 / +1.05 / +0.60%p. 깊이 50의 `st_final`만 구간이 0을 넘는다.
+  - teacher와 그 pseudo label로 다시 학습한 CE의 평균은 이득이 0이었다(0.6940 vs 0.6950).
+- 원인:
+  - (확인) "보는 방식이 다른" 모델끼리만 이득이 난다. 같은 레시피 반복이나 스승-제자 쌍은 틀리는 곳이 겹친다.
+  - (추정) 짝이 약할수록 이득이 준다. 파일럿에서는 두 CE가 비슷한 수준(0.6945 / 0.6920)이었지만, teacher(0.716~0.726)는 예전 CE(0.692~0.700)보다 2~3%p 강하다.
+  - (추정) 예전 CE는 예전 후보를 채점해서 새 top-100의 30%(`rerank_bert`)·81%(`st_final`)만 덮는다. 없는 자리는 최저점으로 채웠다.
+- 결정: clean 버전에는 넣지 않는다. final 버전에 `st_final`을 넣을지는 val로 정할 수 없고 Kaggle 제출로만 알 수 있다(사용자 결정 전).
+- 보고서: "Averaging two cross-encoders with different input views (truncated concatenation vs. review chunks) gained +1.25 points at pilot scale, but next to the full-size teacher the older, weaker model added nothing (+0.05 at depth 100): ensemble gains need partners of similar strength, not just different errors."
+- 출처: `experiments.md` "Ensembles of cross-encoders".
+
+### F36. late interaction(ColBERT식) 재정렬 — 파일럿에서 기각 (2026-12-12, 노트북)
+- 시도: bi-encoder와 CE 사이의 세 번째 모델 계열. 리뷰와 상품을 따로 인코딩하되 token마다 벡터를 남기고, 리뷰 token별로 가장 잘 맞는 상품 token의 유사도를 (학습된 가중치로) 평균한다(`src/colbert.py`). test 채점이 몇 분이고 리뷰를 자르지 않는다는 점이 장점이었다. CE 파일럿과 같은 예산(train 4,000개, 3 epoch, 후보 `hybrid_c510`). 통과 기준은 실행 전에 "CE + 하이브리드에 더해 +1%p"로 정했다.
+- 결과(확인, val R@10):
+  - 혼자(깊이 30): 리뷰별 인코딩 0.5425, 510 token 묶음 0.5695. 같은 예산의 CE는 0.6660, 하이브리드는 0.6640.
+  - 하이브리드에 더하면 0.6705(+0.65%p).
+  - CE 파일럿 + 하이브리드(0.7025)에 더하면 0.7025 / 0.7065(+0.00 / +0.40%p), teacher + 하이브리드(0.7260, 깊이 100)에 더하면 0.7295 / 0.7280(+0.35 / +0.20%p). 모두 구간이 0을 포함한다.
+- 원인(추정, 검증 안 함):
+  1. 너무 약하다. CE와 1등이 약 80% query에서 다를 만큼 다르게 보지만, 혼자 점수가 10~12%p 낮아 보탤 것이 없다(F35와 같은 패턴).
+  2. 학습 데이터가 적다. 임베딩 공간을 처음부터 배워야 하는 방식(bi-encoder, late interaction)은 4,000 query로는 덜 익는다. bi-encoder도 4,000개에서 dense 0.42, 18,000개에서 0.53이었다. CE는 BERT의 문장쌍 사전학습(NSP) 덕에 같은 예산에서 빨리 배운다.
+  3. 질문 쪽이 길고 잡음이 많다. ColBERT는 짧은 질문(약 32 token)용 설계인데, 여기는 리뷰 5개(중앙값 370 token)이고 대부분의 token은 상품을 가리키지 않는다. token 가중치를 학습하게 했지만 이 예산에서는 부족했다.
+  4. 리뷰를 따로 인코딩하면 더 나쁘다(묶음 대비 −2.7%p). bi-encoder의 F24~F26과 같은 방향이다.
+- 하지 않은 것: train 전체 학습(AWS 약 2시간). bi-encoder처럼 +8~10%p 오르더라도 CE 혼자보다 낮을 것으로 보여, 남은 GPU 시간을 쓰지 않는다.
+- 결정: 기각. 코드와 결과는 ablation용으로 남긴다.
+- 보고서: "A late-interaction (ColBERT-style) reranker trained on the same 4,000 queries reached R@10 0.57 on its own against 0.67 for the cross-encoder and added nothing on top of cross-encoder + hybrid (+0.0 to +0.4, within noise). Token-level matching from long, noisy review sets needs more training data than the cross-encoder, which starts from BERT's sentence-pair pretraining."
+- 출처: `experiments.md` "Late interaction (ColBERT-style) reranker, pilot".
 
 ---
 

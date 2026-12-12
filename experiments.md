@@ -35,6 +35,8 @@ Only allowed models are listed: BM25 (no pretrained model) and `bert-base-uncase
 | 2026-12-10 | LTR combiner, all features (incl. memory flag) | same, memory simulated on val | | 0.8270 (sim) | 0.52442 (full) / 0.54527 (sim) |
 | 2026-12-10 | LTR combiner, robust | scores only, monotone, top-100 | | 0.7735 (sim) | 0.73229 (full) / 0.72907 (sim) |
 | 2026-12-11 | **best + hubness reduction** | 0.73270 pipeline + inverted softmax over the test pool, tau 2, lam 0.5 (`src/probes/hub_submit.py`) | | 0.7010 (val+test pool) | **0.75556** |
+| 2026-12-12 | late interaction (ColBERT-style), pilot | `src/colbert.py`, review chunks <= 510, first 4,000 train queries, 3 epochs, reranks the hybrid_c510 top-30, late score alone | 0.1915 | 0.5695 | not scored on test |
+| 2026-12-12 | late interaction + hybrid, pilot | same, z(late) + 2.0 z(hybrid) | 0.3050 | 0.6700 | not scored on test |
 
 Settings shared by the BERT runs (AWS run 2026-11-29, `results_1129_2003.zip`; Kaggle submitted 2026-12-04):
 - Fine-tuning: bs 32, lr 2e-5, warmup 10%, concat query (max 384 tokens), item text max 256 tokens, mean pooling, tau 0.05 (listwise), margin 0.1 (pairwise).
@@ -446,3 +448,46 @@ Depth 100 (same model, 3 orders, 14:09-16:05):
 | average of 3 orders | 0.6235 | 0.7080 (w=2) |
 
 - At depth 100 the gain shrinks to +0.05 to +0.35 and does not grow with more orders; the CE top-1 changes for 30-32% of queries between orders. Each extra order is one more full test pass at depth 100 (~4 h on the L4). Used anyway for the final submission with 2 orders (`run_tta.sh`, user decision: an ensemble over orders may be steadier on the private board). See F34.
+
+## Ensembles of cross-encoders (2026-12-12, CPU, existing val score files, no new training)
+
+Question: does averaging several cross-encoders help, and which kind? Scores are z-scored per query, the CE scores averaged, then `+ w z(hybrid)` (w from 0.5 / 1 / 2). "vs single" is a paired bootstrap over the 2,000 val queries (95% interval).
+
+Pilot scale (hybrid_bert top-30; the chunk CE is `pilot_b`, 4,000 train queries):
+
+| CE scores averaged | CE alone | CE + hybrid | vs the single chunk CE |
+|---|---|---|---|
+| chunk CE (`pilot_b`) | 0.6605 | 0.6945 | - |
+| + 2 copies of the recipe (`pilot_shuf`, `pilot_clean`) | 0.6645 | 0.7020 | +0.75 [-0.05, +1.60] |
+| + DeBERTa chunk CE (`pilot_deb`) | 0.6775 | 0.7015 | +0.70 [-0.15, +1.55] |
+| + concat-512 CE, full train (`st_r0_ce` = `rerank_bert`) | 0.6845 | 0.7070 | +1.25 [+0.20, +2.30] |
+| 2-epoch chunk CE + concat CE + DeBERTa | 0.6955 | 0.7100 | +1.30 [+0.35, +2.20] |
+
+The CE-alone top-1 differs for 61% of queries between the chunk CE and the concat CE, 39-41% between copies of one recipe. Averaging the old teacher and the CE retrained on its pseudo labels gave nothing (0.6940 vs 0.6950).
+
+Full-size teacher (`final_teacher`, hybrid_c510) + old concat CEs scored on the old candidates (hybrid_bert; an item missing from the old list gets the old row minimum; old weight 0.5):
+
+| depth | teacher + hybrid | + `rerank_bert` (train only, old top-30) | + `st_final` (pseudo labels, old top-100) |
+|---|---|---|---|
+| 30 | 0.7160 | 0.7155 (-0.05) | 0.7215 (+0.55 [-0.20, +1.30]) |
+| 50 | 0.7195 | 0.7235 (+0.40 [-0.40, +1.20]) | 0.7300 (+1.05 [+0.40, +1.75]) |
+| 100 | 0.7260 | 0.7265 (+0.05 [-0.85, +0.90]) | 0.7320 (+0.60 [-0.30, +1.45]) |
+
+- Old lists cover 78% / 98% of the new top-30 (`rerank_bert` / `st_final`) and 30% / 81% of the new top-100.
+- The gain seen at pilot scale mostly disappears next to the stronger teacher: nothing for the train-only concat CE, +0.5 to +1.0 for `st_final`, inside the noise at depth 100. Not adopted for the clean version; for the final version only a Kaggle submission could settle it.
+
+## Late interaction (ColBERT-style) reranker, pilot (2026-12-12, laptop RTX 4060, `src/colbert.py`, `src/probes/colbert_local.sh`)
+
+bert-base-uncased, token vectors of 128 dims, score = weighted mean over review tokens of the best-matching item token (learned token weights, learned temperature). Same budget as the CE pilots: first 4,000 train queries, 3 epochs, batch 16 queries x (1 gold + 7 hybrid negatives, 3 from ranks 1-10, near-duplicate titles skipped) with the other items in the batch as extra negatives, candidates hybrid_c510, item text 256 tokens. 31 / 28 min of training, val scoring (2,000 x 100 pairs incl. encoding 45k items) 2.5 min.
+
+| arm | query side | late alone R@10, depth 30 / 100 | late + hybrid (best w) | CE pilot + hybrid + late (depth 30) | teacher + hybrid + late (depth 100) |
+|---|---|---|---|---|---|
+| (hybrid only) | | | 0.6640 | | |
+| (CE pilot `ep2_c510_hn3f2` / teacher, no late score) | | 0.6660 / 0.6640 | | 0.7025 | 0.7260 |
+| `cb_reviews` | every review alone, <= 256 tokens | 0.5425 / 0.4590 | 0.6705 (w=2) | 0.7025 (+0.00 [-0.60, +0.60]) | 0.7295 (+0.35 [-0.35, +1.10]) |
+| `cb_chunks` | reviews packed into chunks <= 510 | 0.5695 / 0.4875 | 0.6705 (w=4) | 0.7065 (+0.40 [-0.20, +1.00]) | 0.7280 (+0.20 [-0.70, +1.15]) |
+
+- Val per epoch (depth 30, late alone): reviews 0.5365 / 0.5420 / 0.5425, chunks 0.5490 / 0.5620 / 0.5695. Train loss 4.3 -> 1.4 (chance over 128 items: 4.85).
+- The late score is 10-12 points below a cross-encoder trained on the same 4,000 queries and adds only +0.65 to the hybrid. It disagrees with the CE on the top-1 of ~80% of queries, but it is too weak for that to help: no gain over CE + hybrid at any weight (pre-set bar: +1 point).
+- Chunks beat single reviews by 2.7 points, the same direction as for the bi-encoder (F24-F26).
+- Decision: no full run on AWS. See F36.

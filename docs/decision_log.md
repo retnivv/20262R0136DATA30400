@@ -303,6 +303,18 @@
 - AWS: `aws_one_cell.py`에서 `RUN_FINAL = False`, `RUN_TTA = True`, `TTA_CES = "final_teacher"`(기본)로 바꿨다. CE 하나당 약 4.5시간(약 $6). final CE가 Kaggle에서 더 나으면 `TTA_CES = "final_teacher final_ce"`(약 9시간)로 둘 다 한다.
 - `run_final.sh`의 `PRIMARY=4:0.5`는 지금 돌고 있는 run과 같게 두려고 바꾸지 않았다.
 
+### D18. 앙상블 후보 점검: 예전 CE 재사용과 late interaction (2026-12-12 저녁)
+
+- 배경(사용자 질문): 다른 방식의 모델을 더해 앙상블하면 더 오를지. 남은 GPT 호출(898회)과 "BERT를 e5처럼 학습"도 함께 검토했다.
+- 측정으로 나온 원칙: 보는 방식이 다른 모델끼리만 이득이 나고, 짝이 약하면 이득이 사라진다(F35).
+- 예전 이어붙이기 CE 재사용:
+  - checkpoint와 점수는 로컬에 있다(`ckpt_1211_0258.zip`: `rerank_bert`, `st_final`). 예전 계정은 필요 없다.
+  - teacher에 더한 이득: `rerank_bert` 0~+0.4%p, `st_final` +0.55~+1.05%p(깊이 100에서는 오차 범위 안).
+  - **clean 버전에는 넣지 않는다.** final 버전에 `st_final`을 넣을지는 미정(Kaggle 제출 1회로만 판단 가능, 사용자 결정 전). 넣으면 재현 경로에 예전 bi-encoder → 예전 후보 → 예전 CE가 추가된다.
+- late interaction(ColBERT식, `src/colbert.py`): 사용자 승인으로 노트북 파일럿 2개를 돌렸다. 통과 기준(+1%p)에 못 미쳐 **기각**(F36). AWS 전체 학습은 하지 않는다.
+- GPT-4o mini(누적 102 / 1,000회 그대로): 남은 쓰임새는 합성 리뷰를 학습 쌍으로 쓰는 것뿐이고 기대 이득이 0~+1%p(추정)라 우선순위 최하. 실행하지 않았다.
+- e5/bge식 학습: 지금 fine-tuning이 그 2단계에 해당하고 instruction 접두어는 단일 과제라 불필요하다고 판단(추정). catalog·리뷰로 MLM을 더 하는 1단계는 전체 재학습(10시간+)이 필요해 하지 않았다.
+
 ### TA에게 물을 것 (미해결)
 1. test 리뷰를 라벨 없이 self-training(pseudo-labeling)에 써도 되는지 (D9)
 2. MS MARCO로 학습한 checkpoint(예: `cross-encoder/ms-marco-*`)를 써도 되는지 (D5)
