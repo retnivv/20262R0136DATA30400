@@ -381,6 +381,7 @@
 - 실험 두 갈래(`src/probes/review_match_local.sh`, 노트북, 갈래당 약 55분): `rm_base`(bert-base-uncased에서 시작), `rm_ft`(검색용 bi-encoder에서 시작).
 - 판단 순서: (1) 라벨 없는 지표가 BM25 +9.6%p, 기존 dense +8.9~9.7%p를 뚜렷이 넘는지, (2) 넘으면 Kaggle 제출(사용자 승인 후).
 - 위험: 같은 묶음 안의 리뷰끼리는 서로 다른 묶음보다 더 닮았을 수 있다. 학습 점수는 높은데 실제 매칭은 안 좋아질 수 있다.
+- 결과 (`rm_base`, 2026-12-13 00시 02분): 학습은 됐다(held-out R@1 0.068 → 0.393). 그러나 라벨 없는 지표는 +9.55%p로 BM25(+9.6)와 같고, 시간 점수로 본 지표도 기존 dense와 같다(+0.162 대 +0.156). 위에 적은 위험이 그대로 나왔다(F41). `rm_ft`는 학습 중이다.
 
 ### D22. 리뷰 timestamp를 train 쪽 매칭 점수로 쓴다 — 채택 (2026-12-12 23시 30분, Kaggle 확인)
 - 계기(사용자 질문): 0.85는 어떻게 나오는지, 왜 예상(0.86)대로 안 됐는지, 안 쓰고 있는 정보가 있는지.
@@ -390,6 +391,25 @@
 - 결과(Kaggle, 억제 포함): teacher 0.78185 → **0.82888** (+4.7%p), final CE 0.78547 → 0.82818. 글 리뷰 점수 없이 시간만 써도 0.82374.
 - 규칙 점검: timestamp는 과제가 준 리뷰 필드다. 외부 데이터와 test 라벨을 쓰지 않는다.
 - 다음: (1) 시간 가중치와 모델(폭, 배경) 다듬기, (2) `helpful_vote`, `verified_purchase`, `rating`도 같은 방식으로 점검, (3) 학습 중인 리뷰↔리뷰 bi-encoder(D21)와 결합, (4) `final_fuse.py`에 넣어 재현 경로로 만들기. pseudo label은 이 설정에서 차이가 없어(0.82656 대 0.82818) teacher를 기본으로 한다.
+
+### D23. 두 경우 규칙 + 시간 점수를 재현 경로에 넣는다 — 완료 (사용자 요청, 2026-12-13 00시 05분)
+- 한 일: 규칙을 `src/two_case.py`로 옮기고 `src/final_fuse.py`의 기본값으로 삼았다(`--rule two_case`, 예전 규칙은 `--rule aug`). `run_final.sh`의 fuse 단계가 `_clean.csv`(teacher, 억제 없음), `_teacher.csv`(teacher + 억제, Kaggle 0.82888), `_final.csv`(pseudo label CE + 억제)를 만든다. 억제 기본값은 tau 2, lam 0.5로 바꿨다.
+- 확인: `python src/final_fuse.py --scores final_teacher --tag <tag> --hub 2:0.5 --primary 2:0.5`의 출력이 제출한 0.82888 파일과 byte 단위로 같다(`cmp`).
+- 남은 결정(사용자): 최종 제출을 teacher 계열로 할지(pseudo label 없음, GPU 약 5시간 절약, TA 질문 1을 피함) final CE 계열로 할지. 지금 구조는 둘 다 만든다. 채점자가 볼 "최고 점수 파일"은 README에 `_teacher.csv`로 적어 두었다.
+- 주의: `run_final.sh`의 fuse를 다시 돌리면 `outputs/submissions/2021190616_clean.csv` 등 예전 규칙으로 만든 파일이 새 규칙 결과로 바뀐다. 아직 돌리지 않았다.
+
+### D24. 시간 점수 다듬기: 후보 여섯 개를 만들었다 — Kaggle 확인 대기 (사용자 요청, 2026-12-13 00시 05분)
+- 질문(사용자): 시간 점수를 어떻게 더 활용해 성능을 올릴 수 있나.
+- 진단:
+  - 리뷰 한 개가 상품에 대해 알려 주는 정보량(leave-one-out, nat): 시간 0.95(제출한 모델) → 1.07(폭을 상품별로 맞춘 혼합 모델), helpful_vote 0.41, verified 0.12, 길이 0.12, 별점 0.03. helpful_vote가 시간의 40%쯤 되는 새 신호다.
+  - 시간만으로는 상품을 못 찾는다(18,000개 중 중앙 순위 약 1,100등). 후보를 15분의 1로 줄이는 정도라서, 글 점수와 모델 점수 위에 얹어야 한다.
+  - 리뷰가 없는 상품도 catalog 글로 시기를 어느 정도 맞힌다(R² 0.46). val에서 +1.0%p.
+  - "정답이 train 상품인 query"는 여전히 깨끗이 안 갈린다(val 95% 기준 45~48%만 잡힘). 그래서 딱 자르지 않고 query마다 확률 p_q로 쓴다.
+- 후보(각 단계가 하나씩 더함, `final_fuse.py` 인자, val은 train 상품이 정답이 아닌 쪽만 잼): 혼합 시간 모델(m2a 0.7710) → + helpful_vote(m2b 0.7835) → + catalog 시기 사전확률(m2c 0.7940) → + query별 p_q(m2d 0.8395, m2e 0.8385) → + 후보 100개 밖의 train 상품 5개(m2f 0.8400). 지금 제출본은 0.7660.
+- query별 p_q(gate)의 원리: val query는 train split 기억 안에 정답이 없다(전부 "기억 없는" query). test query는 같은 기억에 대해 36%(catalog 비율)가 "기억 있는" query다. 그래서 어떤 통계량의 test 분포를 val 분포로 나누면, 그 값에서 기억 있는 query일 가능성이 나온다. 라벨은 쓰지 않는다.
+- 규칙 점검: gate는 test 리뷰의 분포를 쓴다(라벨 없음). hubness 억제(TA 질문 4), 두 경우 규칙(질문 5)과 같은 종류의 사용이다. 새로운 종류의 위험은 아니지만 질문 5에 함께 적어 둔다.
+- 위험: val은 "기억 없는" 쪽만 재므로 train 후보의 자리를 줄이는 변화는 val에서 항상 좋아 보인다. 기억 있는 쪽이 얼마나 잃는지는 Kaggle로만 보인다. 또 val query는 test query보다 후보에 train 상품이 많다(0.443 대 0.345). val의 이득이 test에서는 더 작을 수 있다.
+- 다음: 여섯 파일을 제출해 단계별 효과를 본다(사용자 승인 필요). 오른 단계까지를 기본값으로 올린다.
 
 ### TA에게 물을 것 (미해결)
 1. test 리뷰를 라벨 없이 self-training(pseudo-labeling)에 써도 되는지 (D9)

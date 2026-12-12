@@ -685,3 +685,44 @@ Kaggle (2026-12-12 23:29 KST, all with hubness tau 2, lam 0.5):
 - The time score is worth +4.3 to +4.7 points, ten times the public standard error and more than everything else tried on 2026-12-12 together. The memory side gains, as the non-memory side did on val.
 - Even without any text review score (one list, time only) the result is 0.82374: most of what the review memory can give comes from the timestamps, not from the review text.
 - Time weight 0.5 vs 1.0: 0.82888 vs 0.82656, not a reliable difference. Pseudo labels no longer matter (teacher 0.82656 vs final CE 0.82818 at the same setting).
+
+## Refining the review-memory evidence (2026-12-13 00:05, CPU; `src/two_case.py`, `src/final_fuse.py`)
+
+The two-case rule now lives in `src/two_case.py` and is the default of `src/final_fuse.py` (`--rule two_case`; the old rule is `--rule aug`). `python src/final_fuse.py --scores final_teacher --tag <tag> --hub 2:0.5 --primary 2:0.5` reproduces the submitted 0.82888 file byte for byte (`cmp`).
+
+Diagnostics (no test label anywhere; probes `src/probes/time_density_probe.py`, `memory_all_feats.py`, `memory_separability_probe.py`, `dense_time_judge_probe.py`):
+
+| question | result |
+|---|---|
+| How much does one review field tell about the item? Leave-one-out log-likelihood of one review's value given the item's other 4 values, minus the same under the overall distribution (nats per review, train split) | timestamp 0.95 (single Laplace 0.35 y, the submitted model) -> **1.07** (mixture of fixed and item-adaptive bandwidths, EM weights); helpful_vote **0.41**; verified_purchase 0.12; review length 0.12; rating 0.03 |
+| Can time alone find the item? 2 reviews as the query, the other 3 as the item, 18,000 train-split items | R@10 0.03, R@100 0.14, median rank about 1,100: time cuts the field about 15-fold, it does not retrieve |
+| Can the review time be predicted from the catalog text (for items without reviews)? Ridge on TF-IDF, 5-fold out-of-fold | R2 0.46, residual std 2.30 y (marginal 3.28 y). Val, train-split items removed: 0.8010 -> 0.8110 with weight 1.0 |
+| Can a query whose item has train reviews be recognised? Best per-query statistic, threshold at the 95th percentile of val (val holds no such query) | text only: 25-36% of them caught; text + time + helpful votes: 45-48%. Still far from a clean split (F37, F42) |
+| Are val queries like the test queries without memory? Share of train items among the 100 candidates | val (train-split memory) 0.443, test 0.345 (same memory) / 0.382 (full memory); catalog share 0.36 / 0.40. Val queries sit among more train items than test queries, so val overstates the harm train candidates do to a non-memory query |
+| Is the gold item among the 100 candidates at all? | val 0.9355: 6.5% of the queries cannot be answered from the list, whatever the reranking |
+
+Candidate rules, teacher cross-encoder, each adding one part (val = the non-memory side only; hubness tau 2, lam 0.5; files `outputs/submissions/2021190616_m2{a-f}.csv`, written by `final_fuse.py`):
+
+| tag | rule (`final_fuse.py` arguments) | val R@10 no hubness | val R@10 hubness | test rank-1 is a train item | Kaggle |
+|---|---|---|---|---|---|
+| (submitted) | defaults: BM25 0.5 + time 0.5 (single), p 0.5 | 0.7380 | 0.7660 | 0.795 | 0.82888 |
+| m2a | `--time_model mix` | 0.7400 | 0.7710 | 0.796 | not submitted yet |
+| m2b | + `--help_w 0.5` | 0.7500 | 0.7835 | 0.835 | not submitted yet |
+| m2c | + `--cat_w 1.0` (time prior from the catalog text for the other side) | 0.7560 | 0.7940 | 0.824 | not submitted yet |
+| m2d | + `--gate const` (p per query from the label-free gate) | 0.7930 | 0.8395 | 0.615 | not submitted yet |
+| m2e | m2c + `--gate mass` (prior = the model's mass on train candidates) | 0.7845 | 0.8385 | 0.586 | not submitted yet |
+| m2f | m2d + `--outside 5` (train items outside the 100 candidates) | 0.7935 | 0.8400 | 0.605 | not submitted yet |
+
+- The gate: mean p_q is 0.226 on val (no memory query there), 0.367 on test against the same memory (catalog share 0.36) and 0.405 against the full memory (0.40). The estimated density ratio test / val bottoms at 0.61 where a mixture with 64% non-memory queries cannot go below 0.64: roughly consistent.
+- Val can only show the non-memory side, and there every step that takes slots away from train candidates helps. Whether the memory side keeps its recall under the gate is only visible on Kaggle.
+- With m2f an item from outside the candidates reaches the top-10 for 10% of the test queries (17% of val queries, where all of them are wrong).
+
+Dedicated review-to-review bi-encoder, arm `rm_base` (`src/review_match.py`, laptop RTX 4060, 3 epochs, 43 min, peak 76 C):
+
+| check | BM25 | retrieval bi-encoder (chunks, LSE) | `rm_base` |
+|---|---|---|---|
+| held-out 2 + 3 split, 2,000 items, R@1 / R@10 | - | - | 0.068 / 0.211 before training -> 0.393 / 0.746 |
+| best review match == meta rank-1, test minus val | +0.0960 | +0.089 | +0.0955 |
+| time judge: the train candidate that meta + 0.5 BM25 + 1.0 dense ranks first has a time LLR > 0, test minus val (BM25 only: +0.158, no review score: +0.140) | - | +0.156 | +0.162 |
+
+- Training works (held-out R@1 0.07 -> 0.39) but on the real task the new model is level with BM25 and with the retrieval bi-encoder. Arm `rm_ft` (started from the retrieval bi-encoder) is still training.

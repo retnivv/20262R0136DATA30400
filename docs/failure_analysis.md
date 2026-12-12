@@ -51,6 +51,8 @@
 | F38 | 두 경우 규칙에서 train 쪽 온도 따로 두기 | Kaggle +0.02~0.08%p (오차 안) | 추정 | 3 ablation |
 | F39 | bert-large CE (파일럿) | CE 혼자 +2.2%p, 하이브리드와 합치면 +0.9%p (구간이 0 포함), 비용 3~4배 | 일부 확인 | 3 ablation (모델 크기) |
 | F40 | 기존 bi-encoder로 리뷰↔리뷰 매칭 (두 경우 규칙의 train 쪽 점수) | dense만 −0.74%p, BM25 + dense +0.26%p (오차 안) | 일부 확인 | 3 ablation |
+| F41 | 리뷰↔리뷰 전용 bi-encoder (`rm_base`) | held-out R@1 0.39까지 학습되지만 실제 매칭 지표는 BM25와 같음 (+9.55 대 +9.6%p) | 일부 확인 | 3 ablation |
+| F42 | 시간·helpful_vote를 더해 "기억 있는 query" 가려내기 | val 95% 기준 25~36% → 45~48%, 여전히 절반 | 확인 | 1 Method (확률로 섞는 이유) |
 
 ---
 
@@ -409,6 +411,25 @@
 - 출처: `experiments.md` "Dense review-to-review score on the train side".
 
 ---
+
+### F41. 리뷰↔리뷰 전용 bi-encoder — 학습은 되지만 실제 매칭은 BM25와 같음 (2026-12-13 00시 02분, 노트북)
+- 배경: 검색용 bi-encoder는 리뷰를 상품 설명 쪽으로 보내도록 학습돼서 리뷰끼리의 매칭에는 BM25보다 못했다(F40). 리뷰끼리 비교하도록 직접 학습하면 나아질 것으로 기대했다(D21).
+- 시도: train 상품의 리뷰 5개를 2개 + 3개로 쪼갠 쌍으로 bert-base-uncased를 3 epoch 학습했다(`src/review_match.py`, 갈래 `rm_base`, 43분).
+- 결과(확인):
+  - 학습 과제는 잘 풀린다: 남겨 둔 상품 2,000개에서 조각이 짝을 찾는 R@1이 0.068 → 0.393, R@10이 0.211 → 0.746.
+  - 실제 과제의 라벨 없는 지표("매칭 1등 == 모델 1등"의 test − val)는 +9.55%p다. BM25 +9.6, 검색용 bi-encoder +8.9와 같은 수준이다.
+  - 시간 점수를 심판으로 쓴 지표(글 점수가 고른 train 후보의 시간 점수가 양수인 비율, test − val)도 +0.162로 기존 dense +0.156, BM25만 +0.158과 구별되지 않는다.
+- 원인(추정): 한 묶음의 리뷰 5개를 쪼갠 두 조각과, 서로 다른 묶음(train 5개와 test 5개)은 닮은 정도가 다르다. F8에서 글 기반 흉내 실험이 실제로 옮겨지지 않았던 것과 같은 현상이다. 학습 과제가 실제 과제보다 쉬워서, 모델이 배운 것이 실제 짝을 가르는 데는 BM25 이상을 주지 못한다.
+- 검증 안 한 것: 왜 조각끼리가 더 닮았는지(같은 시기에 쓰인 리뷰끼리 묶였는지 등). `rm_ft`(검색용 bi-encoder에서 시작) 결과는 아직 없다.
+- 보고서: "A bi-encoder trained to match two halves of an item's review set learns its task (held-out R@1 0.39) but is no better than BM25 at matching test reviews to train reviews."
+
+### F42. 시간과 helpful_vote를 더해도 "기억 있는 query"는 절반만 가려진다 (2026-12-13 00시 05분, CPU)
+- 배경: 정답이 train 상품인 query를 가려낼 수 있으면, 그 query에는 train 후보만, 나머지에는 train 아닌 후보만 주면 된다(F37). 글 매칭만으로는 20%p 분리(완벽 36%p)에 그쳤다. 시간 점수가 강한 신호였으므로 다시 시도했다.
+- 시도: query마다 "train 후보들의 증거가 얼마나 강한가"를 재는 통계량 여섯 가지를 만들고, val(기억 있는 query가 없음)의 95번째 백분위수를 기준으로 test에서 몇 %가 그 위에 있는지 셌다(`src/probes/memory_separability_probe.py`).
+- 결과(확인): 글만 쓰면 기억 있는 query의 25~36%, 글 + 시간 + helpful_vote를 쓰면 45~48%가 기준 위에 있다. 가장 좋은 통계량은 "모델 사전확률로 가중한 증거의 합"이다.
+- 원인(확인): 시간은 후보를 줄일 뿐 하나로 찍지 못한다. 2개 대 3개 리뷰로 18,000개 상품 중에서 찾으면 중앙 순위가 약 1,100등이다. 후보 100개 안에 train 상품이 35~45개 있으니, 그중 몇 개는 우연히 같은 시기다.
+- 그래서: 딱 자르는 대신 query마다 확률 p_q를 추정해 두 줄을 섞는다(D24의 gate). val에서 0.7940 → 0.8395(기억 없는 쪽). 기억 있는 쪽의 손익은 Kaggle 확인 대기.
+- 보고서: "Timestamps cannot identify memory queries outright (45-48% at 5% false positives), so the two lists are mixed with a per-query probability instead of a hard switch."
 
 ## 보고서 4장 case study 후보 (실제 query 예시는 나중에 뽑기)
 - **성공**: 긴 query(>700 token)에서 이어붙이기 CE는 놓치고 묶음 CE가 맞힌 사례(F14). `outputs/ab/`의 a·b 점수로 뽑을 수 있다.
