@@ -53,6 +53,11 @@
 | F40 | 기존 bi-encoder로 리뷰↔리뷰 매칭 (두 경우 규칙의 train 쪽 점수) | dense만 −0.74%p, BM25 + dense +0.26%p (오차 안) | 일부 확인 | 3 ablation |
 | F41 | 리뷰↔리뷰 전용 bi-encoder (`rm_base`) | held-out R@1 0.39까지 학습되지만 실제 매칭 지표는 BM25와 같음 (+9.55 대 +9.6%p) | 일부 확인 | 3 ablation |
 | F42 | 시간·helpful_vote를 더해 "기억 있는 query" 가려내기 | val 95% 기준 25~36% → 45~48%, 여전히 절반 | 확인 | 1 Method (확률로 섞는 이유) |
+| F43 | catalog 시기 예측을 MLP, BERT, 평균으로 바꾸기 | 예측 R² 0.48 → 0.57, Kaggle은 0.865~0.870으로 그대로 | 일부 확인 | 3 ablation |
+| F44 | 아직 안 쓴 정보 찾기 (ID·순서, 리뷰 순서, 시간 방향, catalog → 표·길이·별점 prior, train 정답 비율 올리기) | 새 신호 없음. val 0.8345~0.8375 (기준 0.8370), 비율 올리기는 −3.4~−8.5%p | 확인 | 3 ablation / 4 case study (남은 오류의 성격) |
+| F45 | 1차 검색에 시기 정보 더하기, 후보 깊이 늘리기 (상한 분석) | R@100 +0.6~0.8%p, 최종은 Kaggle +0.1 / 깊이 200~300은 +0.3~0.6%p가 상한 | 확인 (상한) | 3 ablation / 분석 방법 |
+| F46 | val + 인기 상품 억제 숫자 (평가 방법의 치우침) | 0.8370으로 보고한 값이 깨끗하게 재면 0.7865. val 쪽 억제 효과는 0 | 확인 | 3 Results (val 표 작성 기준), 분석 사례 |
+| F47 | 하이브리드 점수를 더하는 방식 8가지 | 억제 전 val 0.7855~0.7940 (기준 0.7910) | 확인 | 3 ablation |
 
 ---
 
@@ -433,6 +438,67 @@
 - 원인(확인): 시간은 후보를 줄일 뿐 하나로 찍지 못한다. 2개 대 3개 리뷰로 18,000개 상품 중에서 찾으면 중앙 순위가 약 1,100등이다. 후보 100개 안에 train 상품이 35~45개 있으니, 그중 몇 개는 우연히 같은 시기다.
 - 그래서: 딱 자르는 대신 query마다 확률 p_q를 추정해 두 줄을 섞는다(D24의 gate). val에서 0.7940 → 0.8395(기억 없는 쪽). 기억 있는 쪽의 손익은 Kaggle 확인 대기.
 - 보고서: "Timestamps cannot identify memory queries outright (45-48% at 5% false positives), so the two lists are mixed with a per-query probability instead of a hard switch."
+
+### F43. catalog 시기 예측 모델을 더 좋게 바꾸기 — 예측은 좋아져도 점수는 그대로 (2026-12-13 01시 38분, 노트북 + Kaggle)
+- 배경: train 아닌 후보의 시기 점수는 catalog 글로 리뷰 시기를 맞히는 ridge 회귀에서 나온다(R² 0.46~0.48). 이 단계가 +0.9%p를 줬으므로 예측이 더 정확하면 더 오를 것으로 기대했다(사용자 제안: MLP, BERT, 섞기).
+- 시도(`src/probes/cat_time_models.py`): 같은 TF-IDF 위의 MLP, `bert-base-uncased` fine-tuning 회귀, 그리고 예측값의 평균.
+- 결과(확인):
+  - 예측 정확도(val 상품): ridge R² 0.484, MLP 0.479, BERT 0.525, BERT + ridge 0.565.
+  - val 순위(train 상품 제외): ridge 0.8110 → BERT 계열 0.8150~0.8210.
+  - Kaggle(최고 설정에 넣어 8개 제출): 0.86514~0.86987. ridge를 쓴 m5a 0.86927과 같다.
+- 원인(추정): 오차 표준편차가 2.35년에서 2.16년으로 줄어도, 상품들의 시기가 퍼진 정도(3.3년)에 비하면 여전히 거칠다. 시기 점수가 순위를 바꾸는 경우는 예측이 크게 어긋난 후보를 밀어내는 때인데, 그런 후보는 ridge로도 이미 걸러진다. 남은 오차를 조금 줄여도 10등 안팎의 순서는 거의 그대로다.
+- 확인된 것 하나: 같은 ridge라도 오차 분포를 구하는 방식(5-fold 대 val 상품)에 따라 0.86927 대 0.86806으로 0.1%p가 움직인다. 모델 간 차이가 이 크기 안에 있다.
+- 검증 안 한 것: 왜 val에서는 +0.5~0.9%p로 보였는지. val 상품의 오차로 분포를 만들고 같은 val query로 잰 것이 조금 유리했을 수 있다.
+- 결론: ridge로 둔다. GPU 단계를 늘리지 않는다.
+- 보고서: "A better time regressor (fine-tuned BERT, R2 0.57 vs 0.48 for ridge) did not change the leaderboard score: the prior only needs to rule out items of a clearly different era."
+
+### F44. 아직 안 쓴 정보 찾기 — 새 신호 없음 (2026-12-13 11시 14분, CPU)
+- 배경: 1등(0.907)과의 차이 3.7%p를 설명할 "아직 안 쓴 정보"가 있는지 확인했다(사용자 질문).
+- 시도와 결과(확인):
+  - ID와 파일 순서(`src/probes/unused_structure_probe.py`): `item_id`는 `I00000`~`I49999`로 익명화돼 있고, catalog 위치·train 줄 순서와 리뷰 시기·category의 상관이 0이다(상관 −0.013, 이웃 상품의 같은 category 비율 0.5%로 무작위와 같음).
+  - 한 instance 안의 리뷰 순서: 시간순 정렬 비율 0.8%(우연 0.83%), 길이순도 우연 수준. 무작위로 섞여 있다.
+  - test query와 맞춰진 train 상품의 시간 방향: test 리뷰가 더 늦을 확률 0.494. 한쪽이 항상 앞서거나 뒤서는 구조가 없다. 같은 timestamp나 같은 리뷰 글도 0건이다.
+  - catalog 글 → 리뷰의 다른 특징(helpful_vote, 길이, 별점, verified)을 ridge로 맞혀 시기 prior처럼 쓰기(`src/probes/loss_breakdown_probe.py`): 예측 R² 0.16 / 0.23 / 0.07 / 0.08, val 0.8370 → 0.8345~0.8375. 이득 없음.
+  - "정답이 train 상품인 query 비율"을 0.5 / 0.6 / 0.7로 올려 가정(`src/probes/prior_hub_variants.py`, `m8a`~`m8c`): val 0.8370 → 0.8030 / 0.7775 / 0.7520. 제출하지 않았다.
+  - 인기 상품 억제 설정: τ 1.2 val 0.7985, 3회 반복(Sinkhorn식) 0.7625, λ 0.75 val 0.8385(`m8e`). `m8e`만 제출했고 Kaggle 0.86816으로 기준(0.86927)과 같다(오차 안).
+- 함께 확인된 것:
+  - 정답이 train 상품인 query 비율은 지금 가정(약 0.40)과 맞는다. val 분포의 아래쪽 절반 어디에서 재도 test 비율이 val의 0.59~0.66배로 일정하다. 이는 train 분할 기준 0.37~0.41, 전체 기준 0.41~0.45에 해당한다.
+  - val(정답이 train 상품이 아닌 쪽)의 손실 위치: 정답 1등 41.8%, 2~10등 42.0%, 11~30등 8.6%, 31등 이하 1.3%, 후보 100개 밖 6.5%.
+  - query별 p가 완벽하면 val 0.8370 → 0.8610이다(+2.4%p).
+  - 리뷰가 짧은 query가 가장 약하다. 단어 수 하위 25%는 R@10 0.787(후보 안 0.914), 상위 25%는 0.881(후보 안 0.970).
+- 원인(추정): 남은 오류는 "숨은 구조를 못 쓴 것"이 아니라 정보가 적은 query에서 비슷한 상품끼리 구별하지 못하는 것이다. catalog 글이 리뷰의 표·길이·별점을 거의 설명하지 못해서(R² 0.07~0.23) 시기처럼 prior로 쓸 수 없다.
+- 보고서: "We looked for further unused structure (identifier order, order of the reviews, direction of time gaps, catalog-based priors for votes, length and rating) and found none; the remaining errors are short review sets whose text does not separate near-substitutes."
+
+### F45. 1차 검색에 다른 정보를 더해 "후보 100개 밖"을 줄이기 — 상한 분석으로 보류 (2026-12-13 11시 38분, 노트북)
+- 배경(사용자 제안): bi-encoder(1차 검색)에 다른 정보를 써서 정답이 100등 밖으로 밀리는 6.5%를 줄이자.
+- 시도(`src/probes/first_stage_ceiling.py`): val 2,000개에서 50,000개 상품 전체 순위를 내고, 놓친 정답의 위치, 시기 prior를 1차 점수에 더했을 때의 변화, 후보 순위별로 정답이 최종 10등 안에 드는 비율을 쟀다.
+- 결과(확인):
+  - 놓친 124개의 52%는 101~200등, 36%는 201~500등에 있다. 하이브리드 R@100 0.938, R@200 0.9705, R@300 0.9825.
+  - 시기 prior를 1차 점수에 더하면 R@100이 0.938 → 0.944~0.946(+0.6~0.8%p)이다.
+  - 후보 목록에서 정답이 76~100등이면 최종 10등 안에 드는 비율이 29%, 51~75등이면 41%, 1~10등이면 98%다.
+- 계산(추정, 실행 안 함): 새로 들어오는 정답은 목록 끝에 붙으므로 많아야 29%만 점수가 된다. 시기 prior는 0.7 × 0.29 = +0.2%p(Kaggle 약 +0.1), 후보를 200~300개로 늘리면 Kaggle +0.3~0.6%p가 상한이다.
+- 원인: 후보에 들어오는 것과 10등 안에 드는 것은 다른 문제다. 1차 검색이 깊이 묻은 정답은 CE도 대체로 낮게 본다(둘 다 같은 글을 읽는다). catalog 글에서 뽑을 수 있는 다른 정보는 시기뿐이고(F44), category는 이미 맞고 있다(F5).
+- 결정(제안): bi-encoder를 다시 학습하지 않는다. 하려면 재학습 없이 후보 깊이만 200으로 늘리는 쪽이 같은 효과를 더 싸게 낸다(CE 채점 1회 추가, AWS 약 4시간 추정).
+- 보고서: "Deeper or better candidates have a low ceiling: a gold item at candidate rank 76-100 reaches the final top ten only 29% of the time, so recovering the 6.5% missed by the top-100 can add at most about half a point."
+
+### F46. "val + 인기 상품 억제" 숫자가 약 5%p 부풀려져 있었다 — 원인 확인 (2026-12-13 11시 51분, CPU)
+- 발견 경위: 사용자 질문("bi-encoder에서 높았던 후보가 끝에도 높은 건 하이브리드 점수를 더해서인가")을 확인하려고 하이브리드 가중치를 바꿨더니, 억제 전 val은 그대로인데 억제 후 val만 +1.3~1.8%p 올랐다. 억제의 τ를 키우면 0.8370 → 0.8735까지 올랐다. 너무 커서 의심했다.
+- 원인(확인, `src/probes/hub_val_pool_probe.py`): 억제는 val query와 test query를 한데 묶어 계산한다. 이때 test query는 memory 20,000개(val 상품 포함)로 점수를 냈다. 그래서 val 정답 상품은 test query 쪽에서 "리뷰가 있는 상품"으로 취급되어 열 합(인기도)이 작게 나오고, 진짜 비-train 상품보다 덜 깎였다. val 정답만 유리해진 것이다.
+- 확인 방법: test query를 train 분할 18,000개 memory로 점수 내서 묶으면(val 상품이 모든 query에게 비-train 상품) 같은 설정의 val이 0.8370 → **0.7865**다. 억제 없는 값은 0.7910이다. 즉 val(정답이 train 상품이 아닌 쪽)에서는 억제의 효과가 0이다.
+- 영향:
+  - 두 경우 규칙 이후 표의 "val (hub)" 열은 모두 약 5%p 높다. 억제 없는 val 열과 Kaggle 점수는 그대로 맞다.
+  - 이 열로 내린 결정은 없다(설정은 전부 Kaggle로 골랐다). 다만 "train 아닌 쪽 0.84, train 쪽 0.91"이라는 추정(D30)은 틀렸다. train 아닌 쪽은 약 0.79이고, train 쪽은 0.95 이상이어야 Kaggle 0.869가 된다(역산, 추정).
+  - 억제가 Kaggle에서 준 이득(+1.2~2.3%p)은 train 아닌 쪽이 아니라 train 쪽, 또는 두 쪽 사이의 균형 변화에서 온 것으로 보인다(추정, 검증 안 함).
+- Kaggle 확인 (2026-12-13 12시 08분): 억제 λ 0 / 0.25 / 0.5 / 0.75 = 0.85204 / 0.86353 / 0.86927 / 0.86816. 억제는 지금 설정에서 +1.72%p이고 λ 0.5가 가장 높다. 깨끗한 val(0.7910 / 0.7960 / 0.7865 / 0.7730)은 이 순서를 보여 주지 못한다. val에는 정답이 train 상품인 query가 없기 때문이다.
+- 교훈: 여러 query를 묶어 계산하는 단계는, 묶이는 상대가 val 정답을 어떻게 보는지까지 test와 같게 맞춰야 한다. "너무 좋은 숫자"가 나오면 먼저 평가 방법을 의심한다(F8, F13과 같은 계열).
+- 보고서: val 표에는 억제 없는 값 또는 깨끗한 묶음의 값을 쓴다. 억제의 효과는 Kaggle 숫자로만 쓴다.
+
+### F47. 하이브리드 점수를 더하는 방식 바꾸기 — 이득 없음 (2026-12-13 11시 51분, CPU)
+- 배경: 후보 목록 뒤쪽(76~100등)의 정답이 최종 10등 안에 드는 비율이 29%뿐이다(F45). 하이브리드 점수를 더하기 때문인지 확인했다.
+- 결과(확인, val, 후보 100개): 정답이 하이브리드 76~100등일 때 10등 안에 드는 비율은 CE 혼자 26%, CE + 하이브리드 5%다. 1~10등일 때는 84% → 96%다. 전체로는 0.6730 → 0.7345로 더하는 쪽이 +6.2%p다.
+- 더하는 방식 8가지(가중치 0.5 / 1.5, 위·아래 자르기, 제곱근, 순위 로그, CE 혼자): 억제 전 val이 0.7855~0.7940으로 기준(0.7910)과 같고, CE 혼자만 0.7565로 낮다.
+- 원인: 두 가지가 함께 있다. (확인) 하이브리드 점수를 더하면 뒤쪽 후보가 더 밀린다. (확인) 그런데 CE 혼자여도 뒤쪽 정답은 잘 못 올린다(84% → 26%). 두 모델이 같은 글을 읽어서 어려운 query가 겹친다(두 점수의 상관 0.45). 더하기를 약하게 하면 뒤쪽에서 얻는 만큼 앞쪽에서 잃는다.
+- 보고서: "Adding the first-stage score helps on balance (+6.2): it costs deep candidates (0.26 -> 0.05 for gold items at hybrid rank 76-100) but confirms shallow ones (0.84 -> 0.96); no reweighting or clipping changed the total."
 
 ## 보고서 4장 case study 후보 (실제 query 예시는 나중에 뽑기)
 - **성공**: 긴 query(>700 token)에서 이어붙이기 CE는 놓치고 묶음 CE가 맞힌 사례(F14). `outputs/ab/`의 a·b 점수로 뽑을 수 있다.

@@ -792,3 +792,131 @@ All fitted on the 18,000 train-split items (target: median timestamp of the item
 - Averaging BERT with a TF-IDF model gives the best R2 (0.565): the two make different errors. Ridge + MLP barely moves (0.492): the same errors.
 - Downstream the BERT-based priors are 0.5-1.0 points above ridge (10-20 of 2,000 queries); the differences among them are noise.
 - First run: the BERT part stopped at step 1 with a dtype error (linear head inside autocast, loss outside); fixed by pooling in float32 outside the autocast block. The keep-awake call of these two runs failed (PowerShell parsed 0x80000003 as a negative int); the runs finished anyway.
+
+### The time regressors inside the best setting (2026-12-13 01:38, Kaggle; `fuse_grid.py final_ce ... --dense outputs/rm/emb_rm_base.npz --cat_pred outputs/cat_time/cat_time_<model>.npz`)
+
+Setting of `m5a` (0.86927 with the built-in ridge and its out-of-fold residuals); only the time prediction of the non-train side and its weight change. Val = non-memory side, hubness tau 2, lam 0.5.
+
+| time prediction | weight 1.0: file, val, Kaggle | weight 1.5: file, val, Kaggle |
+|---|---|---|
+| ridge (control: same model as m5a, residual densities from the val items) | m7r, 0.8345, 0.86806 | m7rx, 0.8315, 0.86866 |
+| BERT | m7a, 0.8395, 0.86735 | m7ax, 0.8390, 0.86514 |
+| average BERT + ridge | m7b, 0.8435, 0.86786 | m7bx, 0.8405, 0.86826 |
+| average of the three | m7c, 0.8370, 0.86937 | m7cx, 0.8365, **0.86987** |
+
+- No gain: all eight files are within 0.865-0.870, the same range as m5a / m6a (0.86927 / 0.86947). A regressor with R2 0.57 instead of 0.48 does not move the leaderboard score; the +0.5 to +0.9 on val was noise or specific to val.
+- The control (m7r, 0.86806 vs m5a 0.86927) shows that the way the residual densities are estimated is itself worth about 0.1, as much as any difference between the models.
+
+### What is left? Unused structure, loss breakdown, prior and hubness variants (2026-12-13 11:14, CPU, no submission)
+
+Scripts: `src/probes/unused_structure_probe.py`, `loss_breakdown_probe.py`, `prior_hub_variants.py`. Setting of `m5a` (final CE); val = non-memory side, hubness tau 2, lam 0.5 unless stated.
+
+Unused structure (provided data only):
+
+| check | result |
+|---|---|
+| `item_id` format | `I00000`-`I49999`, anonymised; catalog sorted by id |
+| corr(catalog position, median review year) / corr(train row, catalog position) | -0.013 / 0.013 |
+| same category between catalog-adjacent train items | 0.0052 (random 0.0058) |
+| five reviews in time order inside an instance (train / test) | 0.0083 / 0.0080 (chance 0.0083) |
+| test query vs the train item ranked first: P(test review is later) | 0.494; all five later 1.0%, all five earlier 1.5% |
+| identical timestamp or identical review text between them | 0 / 0 |
+
+Where the val loss sits (2,000 queries, none of them a memory query):
+
+| gold position | share |
+|---|---|
+| rank 1 | 0.4175 |
+| 2-10 | 0.4195 |
+| 11-30 | 0.0855 |
+| 31+ (in the 100 candidates) | 0.0130 |
+| not in the candidates | 0.0645 |
+
+- Oracle gate (p = 0 for every val query): 0.8370 -> 0.8610. Of the 197 queries with the gold at 11+, 29% would be in the top ten without the train items above it.
+- By query length (words in the five reviews, quartiles): 0.787 / 0.819 / 0.865 / 0.881; gold in the candidates 0.914 / 0.922 / 0.937 / 0.970.
+- Share of memory queries: at every val quantile from 2% to 50% of the gate statistic, the test share (against the 18k memory) is 0.59-0.66 of the val share, i.e. 0.37-0.41 of the test queries are memory queries for the 18k memory (0.41-0.45 for all 20k items). The assumed 0.36 / 0.40 holds.
+- Test, rank 1: a train item in 61.1% of the queries (val 33.5%); 26.7% of the test queries share their rank-1 item with another query (34.8% when it is a train item, 13.9% otherwise).
+
+Catalog text -> other review fields (ridge on the same TF-IDF, used on the non-train side like the time prior):
+
+| field (per-instance mean) | OOF R2 | val, weight 0.5 | val, weight 1.0 |
+|---|---|---|---|
+| none (m5a) | | 0.8370 | |
+| log helpful votes | 0.156 | 0.8360 | 0.8345 |
+| log review length | 0.230 | 0.8360 | 0.8355 |
+| rating | 0.065 | 0.8360 | 0.8365 |
+| verified share | 0.084 | 0.8345 | 0.8365 |
+| all four | | 0.8350 | 0.8375 |
+
+Prior and hubness variants (files written; only m8e submitted, 2026-12-13 11:32):
+
+| file | change from m5a | val | val + hubness | test rank-1 shared |
+|---|---|---|---|---|
+| m5a | | 0.7910 | 0.8370 | 0.262 |
+| m8a / m8b / m8c | assumed share of memory queries 0.5 / 0.6 / 0.7 | 0.7790 / 0.7670 / 0.7520 | 0.8030 / 0.7775 / 0.7520 | 0.300 / 0.340 / 0.380 |
+| m8d | hubness tau 1.2 | 0.7910 | 0.7985 | 0.233 |
+| m8e | hubness lam 0.75 (**submitted: Kaggle 0.86816**, m5a 0.86927) | 0.7910 | 0.8385 | 0.225 |
+| m8f | tau 1.2, three row/column rounds | 0.7910 | 0.7625 | 0.107 |
+
+- No new signal. The catalog text explains little of the votes, length, rating and verified share, so these cannot serve as a prior the way time does.
+- A larger assumed share of memory queries costs 3.4-8.5 points on the non-memory side; the data support about 0.40.
+
+### First-stage ceiling (2026-12-13 11:38, laptop GPU 3.5 min, `src/probes/first_stage_ceiling.py`)
+
+Val 2,000 queries, full ranking of the 50,000 items. Bi-encoder = local `ft_bert_listwise_neg3_ep8` (the c510 checkpoint of the final run is not on the laptop; both give hybrid R@100 0.936-0.938).
+
+| ranking | R@10 | R@30 | R@50 | R@100 | R@200 | R@300 | R@500 | R@1000 |
+|---|---|---|---|---|---|---|---|---|
+| BM25 | 0.4845 | 0.6715 | 0.7470 | 0.8415 | 0.9015 | 0.9290 | 0.9525 | 0.9750 |
+| dense | 0.5180 | 0.6775 | 0.7585 | 0.8555 | 0.9170 | 0.9505 | 0.9740 | 0.9885 |
+| hybrid (alpha 0.3) | 0.6620 | 0.8110 | 0.8725 | 0.9380 | 0.9705 | 0.9825 | 0.9925 | 0.9950 |
+| hybrid + 0.15 x catalog time prior | 0.6670 | 0.8195 | 0.8780 | 0.9440 | 0.9730 | 0.9845 | 0.9925 | 0.9950 |
+| hybrid + 0.5 x catalog time prior | 0.6695 | 0.8275 | 0.8865 | 0.9460 | 0.9755 | 0.9835 | 0.9920 | 0.9950 |
+
+- The 124 queries the hybrid top-100 misses: gold at hybrid rank 101-200 in 52%, 201-500 in 36%, 501-2000 in 8%, beyond in 4%. Union of the BM25, dense and hybrid top-100 lists: 0.9640.
+- The time prior at stage 1 brings back 0.6-0.8 points of R@100.
+- Share of gold items that reach the final top ten (m5a setting), by their rank in the candidate list: 1-10 0.984 (1,328 queries), 11-30 0.806 (310), 31-50 0.616 (125), 51-75 0.414 (70), 76-100 0.289 (38).
+- Estimate (not run): gold items that newly enter near rank 100 reach the top ten at most 0.29 of the time. Time prior at stage 1: 0.7 x 0.29 = +0.2 on the non-memory side, about +0.1 on Kaggle. Depth 200 / 300: 3.3 / 4.5 points of new gold x 0.15-0.29 = +0.5 to +1.0 on the non-memory side, +0.3 to +0.6 on Kaggle at best, for one more cross-encoder scoring pass per extra 100 candidates.
+
+### Hybrid score in the fusion, and a bias in the val number "with hubness" (2026-12-13 11:51, CPU, `src/probes/hub_val_pool_probe.py`)
+
+Gold item in the top ten, by its rank in the hybrid candidate list (val, the 100 candidates only; the last column is the full m5a setting from `first_stage_ceiling.py`):
+
+| hybrid rank of the gold | queries | CE alone | CE + hybrid (w 1) | final (m5a) |
+|---|---|---|---|---|
+| 1-10 | 1,328 | 0.840 | 0.959 | 0.984 |
+| 11-30 | 310 | 0.474 | 0.484 | 0.806 |
+| 31-50 | 125 | 0.408 | 0.256 | 0.616 |
+| 51-75 | 70 | 0.329 | 0.157 | 0.414 |
+| 76-100 | 38 | 0.263 | 0.053 | 0.289 |
+| all | 2,000 | 0.6730 | 0.7345 | |
+
+- Both effects exist: the CE alone already finds deep gold items far less often (0.84 -> 0.26; corr of the two z-scores 0.45), and adding the hybrid score pushes them further down (0.26 -> 0.05) while lifting the shallow ones (0.84 -> 0.96). The net of the fusion is +6.2 points.
+- Other ways of adding the hybrid score (val R@10 without train items / two-case + gate, no hubness): z with w 1 (used) 0.8040 / 0.7910; w 0.5 0.8005 / 0.7890; w 1.5 0.8050 / 0.7855; clipped above 1 0.7995 / 0.7915; clipped below 0 0.8025 / 0.7880; sqrt 0.8045 / 0.7940; -0.5 log rank 0.8000 / 0.7890; CE alone 0.7680 / 0.7565. No variant beats the plain sum by more than noise.
+
+**Bias in "val with hubness".** `fuse_grid.py` (and the val numbers "hub" above since the two-case rule) pools the val queries with the test queries scored against all 20,000 memory items. For those test queries the val gold items are memory items: their column mass is small, so they are penalised less than a real non-memory item would be. Pool B scores the test queries against the 18,000 train-split memory instead, so the val items are non-memory for every query.
+
+Val R@10 of the m5a setting, pool A (used so far) / pool B (clean); 0.7910 without hubness:
+
+| tau | lam 0.25 | lam 0.5 | lam 0.75 | lam 1.0 |
+|---|---|---|---|---|
+| 1.5 | 0.8090 / 0.7940 | 0.8140 / 0.7900 | 0.8100 / 0.7760 | 0.7875 / 0.7500 |
+| 2 | 0.8215 / 0.7960 | **0.8370 / 0.7865** | 0.8385 / 0.7730 | 0.8300 / 0.7390 |
+| 3 | 0.8365 / 0.7940 | 0.8610 / 0.7755 | 0.8690 / 0.7550 | 0.8650 / 0.7060 |
+| 4 | 0.8495 / 0.7925 | 0.8735 / 0.7690 | 0.8810 / 0.7280 | 0.8735 / 0.6590 |
+| 8 | 0.8620 / 0.7805 | 0.8715 / 0.7235 | 0.8600 / 0.6370 | 0.8325 / 0.5405 |
+
+- The 0.8370 reported for m5a is 0.7865 on the clean pool: on the non-memory side hubness reduction does nothing on val (0.7910 -> 0.7865). All "val, with hubness" numbers of the two-case tables are too high by about 5 points; the Kaggle scores are not affected, and the columns without hubness are correct.
+- Consequence for the estimate of the two sides: non-memory side about 0.79 (val), so the memory side must be well above 0.9 for Kaggle 0.869 (back-of-envelope, share 0.42: 0.98; the test non-memory side may also be better than val).
+- Per-side strength (lam for train items / other items, tau 2; val on pool B; test files `m9*`, none submitted yet): 0.25 / 0.25 (m9a) 0.7960; 0.5 / 0 (m9b) 0.7865; 1.0 / 0 (m9c) 0.7630; 0 / 0.5 (m9d) 0.7935; 0.5 / 0.25 (m9e) 0.7905; 0.75 / 0.25 (m9f) 0.7805; no hubness (m9h) 0.7910. The column sum is normalised by the global maximum, so a per-side lam also shifts one side against the other; only Kaggle can judge these.
+
+Hubness strength on Kaggle, m5a setting, tau 2 (2026-12-13 12:08):
+
+| lam | file | val, clean pool | Kaggle |
+|---|---|---|---|
+| 0 (no hubness) | m9h | 0.7910 | 0.85204 |
+| 0.25 | m9a | 0.7960 | 0.86353 |
+| 0.5 | m5a | 0.7865 | **0.86927** |
+| 0.75 | m8e | 0.7730 | 0.86816 |
+
+- Hubness reduction is worth +1.72 on Kaggle in the final setting and lam 0.5 stays. Val (non-memory queries only) shows none of it, so the gain is on the memory side or in the balance between the two sides.
