@@ -920,3 +920,44 @@ Hubness strength on Kaggle, m5a setting, tau 2 (2026-12-13 12:08):
 | 0.75 | m8e | 0.7730 | 0.86816 |
 
 - Hubness reduction is worth +1.72 on Kaggle in the final setting and lam 0.5 stays. Val (non-memory queries only) shows none of it, so the gain is on the memory side or in the balance between the two sides.
+
+### Room on the non-memory side (2026-12-13 12:12, CPU, `src/probes/nonmemory_room_probe.py`)
+
+Val, m5a setting, two-case + gate, no hubness (0.7910).
+
+| gold rank | 1 | 2-3 | 4-10 | 11-15 | 16-20 | 21-30 | 31+ | not in the list |
+|---|---|---|---|---|---|---|---|---|
+| share | 0.3950 | 0.2065 | 0.1895 | 0.0515 | 0.0295 | 0.0355 | 0.0280 | 0.0645 |
+
+- R@10 / R@15 / R@20 / R@30: 0.7910 / 0.8425 / 0.8720 / 0.9075. Without any train item (perfect gate): 0.8170 / 0.8605 / 0.8870, R@1 0.5020.
+- By length of the gold item's catalog text (quartiles, without train items): 0.815 / 0.820 / 0.824 / 0.810. The 190 item tokens the CE sees are not a limit.
+- By query length (quartiles): 0.759 / 0.785 / 0.836 / 0.889. Short item + short query 0.774, long item + short query 0.768, short item + long query 0.868, long item + long query 0.858.
+- Non-train items above a gold at 11+: 2.3% carry the gold item's store name (the confusions are not within a brand).
+
+Confident predictions (rank-1 posterior from the two-case rule):
+
+| posterior >= | val: share of queries | val: rank 1 correct | test queries | of them train items / other items |
+|---|---|---|---|---|
+| 0.7 | 0.306 | 0.721 | 7,806 | 5,373 / 2,433 |
+| 0.8 | 0.237 | 0.823 | 6,184 | 4,234 / 1,950 |
+| 0.9 | 0.171 | 0.909 | 4,403 | 2,961 / 1,442 |
+| 0.95 | 0.129 | 0.934 | 3,339 | 2,272 / 1,067 |
+| 0.99 | 0.070 | 0.972 | 1,786 | 1,270 / 516 |
+
+- The posterior is close to calibrated on val. A second self-training round would have 4,403 test labels at about 91% precision (the first round used 2,693), but only 1,442 of them are non-train items.
+- Removing confidently claimed items from the other queries (hard version of hubness reduction): val can only test claims on train items (a val item can truly be the answer of a test query, 5% of the val gold items are claimed at 0.95): 0.7910 -> 0.7920-0.7975. Test files `m10a`-`m10d` (thresholds 0.95 / 0.9 / 0.8 / 0.7; 0.27-0.70 of the ten places change per query) written, not submitted: a wrong claim costs the true owner its item, and the estimated loss is as large as the gain.
+
+## roberta-base cross-encoder, pilot (2026-12-13 12:17-13:36, laptop RTX 4060, `src/probes/backbone_local.sh`)
+
+Question: is a base-size cross-encoder with another pretraining a useful ensemble partner for bert-base-uncased? Same recipe and budget as the bert-base pilot `tta_shuf` (pass 0); only `--init roberta-base` changes. `google/electra-base-discriminator` was dropped before training: its model card does not name the pretraining data of the released Base checkpoint.
+
+| model | train loss, end of epoch 1 / 2 | CE alone R@10 | CE + hybrid R@10 (best w) |
+|---|---|---|---|
+| bert-base-uncased (`tta_shuf`, pass 0) | 1.66 / 1.34 | 0.6670 | 0.7015 |
+| roberta-base (`bb_roberta`) | 2.11 / 2.09 | 0.2865 | 0.6500 (w 2.0; hybrid alone 0.6640) |
+
+- The model never left chance level: the loss stayed at ln 8 = 2.08 for all 2,000 steps, and 0.2865 is what a random order of 30 candidates gives (0.33). This is a failed optimisation, not a measurement of the backbone.
+- The weights were loaded correctly (load report: only `lm_head.*` unexpected, `pooler.dense.*` missing and newly initialised).
+- Three 400-step checks (train 1,600, 1 epoch, loss every 50 steps), all still at chance at step 400: head on the raw [CLS] state instead of the untrained pooler (`--raw_cls`, lr 2e-5) 2.075; lr 5e-5 with the pooler 2.087; both 2.122. bert-base is at 1.81 after 300 steps.
+- Same symptom as DeBERTa-v3-base (chance level for the first 500 steps, F23). The two backbones without a sentence-pair pretraining task do not start in this recipe (listwise loss over 1 positive + 7 hard negatives, 4 queries per step); bert-base and bert-large (NSP) start within 100-200 steps.
+- 20 min per epoch, val scoring 9 min, peak 78 C.

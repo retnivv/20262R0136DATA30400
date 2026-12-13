@@ -52,7 +52,7 @@ from utils import (SEED, item_text, load_data, load_pseudo, query_text, save_pre
 
 
 class CrossEncoder(torch.nn.Module):
-    def __init__(self, name):
+    def __init__(self, name, raw_cls=False):
         super().__init__()
         archs = AutoConfig.from_pretrained(name).architectures or []
         # a reranker checkpoint already has a trained relevance head; keep it
@@ -61,7 +61,8 @@ class CrossEncoder(torch.nn.Module):
             self.ce = AutoModelForSequenceClassification.from_pretrained(name, num_labels=1)
         else:
             self.bert = AutoModel.from_pretrained(name)
-            self.use_pooler = "e5" not in name and getattr(self.bert, "pooler", None) is not None
+            # raw_cls: skip the pooler (roberta-base ships none, so transformers would add an untrained one)
+            self.use_pooler = not raw_cls and "e5" not in name and getattr(self.bert, "pooler", None) is not None
             self.head = torch.nn.Linear(self.bert.config.hidden_size, 1)
         # transformers 5 loads weights in the checkpoint's stored dtype; deberta-v3 ships fp16,
         # and AdamW on fp16 weights gave nan from the first steps. Keep fp32 master weights
@@ -129,7 +130,7 @@ def main(args):
         va_c = {k: (v[:args.val_limit] if v.ndim and v.shape[0] == n_full else v) for k, v in va_c.items()}
 
     tok = AutoTokenizer.from_pretrained(args.init)
-    model = CrossEncoder(args.init).to(device)
+    model = CrossEncoder(args.init, args.raw_cls).to(device)
     if args.grad_ckpt:  # recompute activations in backward: less GPU memory, ~30% slower
         (model.ce if model.has_head else model.bert).gradient_checkpointing_enable()
     if args.ckpt_in:
@@ -487,6 +488,7 @@ if __name__ == "__main__":
                    help="training: probability of leaving one review out (queries with >= 3 reviews)")
     p.add_argument("--clean_text", action="store_true",
                    help="strip <br />, [[VIDEOID]], URLs, HTML entities; [[ASIN:id name]] -> name (CE input only)")
+    p.add_argument("--raw_cls", action="store_true", help="head on the raw [CLS] state instead of the pooler output")
     p.add_argument("--no_ckpt", action="store_true", help="do not save the trained model (quick comparisons)")
     p.add_argument("--max_chunks_train", type=int, default=3, help="chunks per query in a training step")
     p.add_argument("--val_limit", type=int, default=0, help="score only the first N val queries (quick checks)")

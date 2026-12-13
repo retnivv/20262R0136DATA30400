@@ -58,6 +58,7 @@
 | F45 | 1차 검색에 시기 정보 더하기, 후보 깊이 늘리기 (상한 분석) | R@100 +0.6~0.8%p, 최종은 Kaggle +0.1 / 깊이 200~300은 +0.3~0.6%p가 상한 | 확인 (상한) | 3 ablation / 분석 방법 |
 | F46 | val + 인기 상품 억제 숫자 (평가 방법의 치우침) | 0.8370으로 보고한 값이 깨끗하게 재면 0.7865. val 쪽 억제 효과는 0 | 확인 | 3 Results (val 표 작성 기준), 분석 사례 |
 | F47 | 하이브리드 점수를 더하는 방식 8가지 | 억제 전 val 0.7855~0.7940 (기준 0.7910) | 확인 | 3 ablation |
+| F48 | roberta-base CE (앙상블 짝 후보) | 학습 loss가 2,000 step 내내 찍기 수준(2.08), CE 혼자 0.2865 | 일부 확인 | 3 ablation (모델 선택) |
 
 ---
 
@@ -499,6 +500,19 @@
 - 더하는 방식 8가지(가중치 0.5 / 1.5, 위·아래 자르기, 제곱근, 순위 로그, CE 혼자): 억제 전 val이 0.7855~0.7940으로 기준(0.7910)과 같고, CE 혼자만 0.7565로 낮다.
 - 원인: 두 가지가 함께 있다. (확인) 하이브리드 점수를 더하면 뒤쪽 후보가 더 밀린다. (확인) 그런데 CE 혼자여도 뒤쪽 정답은 잘 못 올린다(84% → 26%). 두 모델이 같은 글을 읽어서 어려운 query가 겹친다(두 점수의 상관 0.45). 더하기를 약하게 하면 뒤쪽에서 얻는 만큼 앞쪽에서 잃는다.
 - 보고서: "Adding the first-stage score helps on balance (+6.2): it costs deep candidates (0.26 -> 0.05 for gold items at hybrid rank 76-100) but confirms shallow ones (0.84 -> 0.96); no reweighting or clipping changed the total."
+
+### F48. roberta-base CE를 앙상블 짝으로 — 학습이 시작되지 않음 (2026-12-13 13시 36분, 노트북)
+- 배경: train 상품이 아닌 쪽(val 0.79)을 올리려면 글을 읽는 모델이 좋아져야 한다. CE 앙상블은 수준이 비슷하고 틀리는 곳이 다른 짝일 때만 이득이 났으므로(F35), 크기가 같은 다른 사전학습 모델로 CE를 하나 더 만들어 보기로 했다(사용자 승인). ELECTRA는 model card에 사전학습 데이터가 없어 학습 전에 뺐다(사용자 결정).
+- 시도(`src/probes/backbone_local.sh`): bert-base 파일럿(`tta_shuf`)과 모델 이름만 다르게 `roberta-base`를 학습했다(train 4,000개, 2 epoch, val 상위 30개).
+- 결과(확인): 학습 loss가 2,000 step 내내 2.08~2.11(찍기 수준 ln 8 = 2.08)이었다. CE 혼자 R@10 0.2865로 무작위(0.33)와 같다. bert-base는 0.6670이다.
+- 원인을 가리려는 확인(각 400 step, 확인):
+  - 가중치는 제대로 불러와졌다(load report에서 encoder는 정상, pooler만 새로 초기화).
+  - 학습 안 된 pooler를 건너뛰고 [CLS]에 바로 점수층(`--raw_cls`): 400 step에 2.075. 그대로다.
+  - 학습률 5e-5: 2.087. 둘 다: 2.122. 그대로다.
+- 원인(추정, 검증 안 함): 문장 쌍 과제로 사전학습되지 않은 모델은 이 학습 방식에서 출발하지 못한다. 한 step에 query 4개, 정답 1개 + 어려운 오답 7개의 listwise loss라서, "리뷰와 상품이 맞는다"는 개념이 전혀 없는 상태에서는 신호가 너무 약하다. DeBERTa도 앞 500 step을 찍기 수준에서 보냈다(F23). BERT는 NSP로 학습된 pooler 덕에 100~200 step에 출발한다.
+- 하지 않은 것: 쉬운 오답(무작위 상품)으로 먼저 학습시키는 단계, 훨씬 긴 학습. 둘 다 새 코드와 GPU 몇 시간이 들고 이득이 불확실하다.
+- 결정(제안): 다른 backbone은 접는다. bert-base를 유지한다.
+- 보고서: "RoBERTa-base and DeBERTa-v3-base did not start learning under our listwise recipe with hard negatives (loss at ln 8 for 2,000 and 500 steps), while BERT, whose pooler was pretrained on next-sentence prediction, started within 200 steps; we kept BERT."
 
 ## 보고서 4장 case study 후보 (실제 query 예시는 나중에 뽑기)
 - **성공**: 긴 query(>700 token)에서 이어붙이기 CE는 놓치고 묶음 CE가 맞힌 사례(F14). `outputs/ab/`의 a·b 점수로 뽑을 수 있다.

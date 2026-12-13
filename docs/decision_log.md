@@ -463,6 +463,13 @@
 - 하이브리드 점수를 더하는 방식은 지금 그대로(z 점수 합, w 1) 둔다(F47).
 - Kaggle 결과 (사용자 승인, 2026-12-13 12시 08분): `m9h`(억제 없음) 0.85204, `m9a`(λ 0.25) 0.86353, `m5a`(λ 0.5) 0.86927, `m8e`(λ 0.75) 0.86816. **억제는 τ 2, λ 0.5로 확정한다.** 보고서 ablation 표의 "억제 효과"는 0.85204 → 0.86927(+1.72%p)로 쓴다.
 
+### D32. 다른 backbone의 CE로 앙상블 — 파일럿 실패, 접기 제안 (사용자 승인으로 실행, 2026-12-13 13시 36분)
+- 계획: `google/electra-base-discriminator`, `roberta-base`로 CE 파일럿을 돌려 bert-base의 앙상블 짝이 되는지 본다. 통과 기준은 실행 전에 "섞어서 +1%p 이상, 구간이 0을 넘음"으로 정했다.
+- model card 확인(2026-12-13): `roberta-base` card에는 사전학습 데이터 5종(BookCorpus, Wikipedia, CC-News, OpenWebText, Stories)과 MLM 목적이 적혀 있고 downstream 학습이나 Amazon 언급이 없다. ELECTRA card에는 사전학습 데이터가 적혀 있지 않다(논문은 "대부분의 실험은 BERT와 같은 데이터"라고만 한다).
+- **ELECTRA는 돌리지 않는다** (사용자 결정, 2026-12-13 12시 17분). 학습 전에 중지했다.
+- 결과(F48): `roberta-base`는 학습이 시작되지 않았다(loss 2.08 유지, CE 혼자 0.2865). pooler 건너뛰기와 학습률 5e-5로도 400 step 안에 출발하지 않았다.
+- 제안(사용자 결정 전): 다른 backbone은 접고 bert-base를 유지한다. `src/rerank.py`의 `--raw_cls` 인자는 기본값이 꺼져 있어 기존 결과에 영향이 없으므로 기록용으로 남긴다.
+
 ### TA에게 물을 것 (미해결)
 1. test 리뷰를 라벨 없이 self-training(pseudo-labeling)에 써도 되는지 (D9)
 2. MS MARCO로 학습한 checkpoint(예: `cross-encoder/ms-marco-*`)를 써도 되는지 (D5)
