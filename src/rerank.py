@@ -28,6 +28,10 @@ listwise loss to the pooled scores (at most --max_chunks_train chunks per query 
 --patience P scores val after every epoch and keeps the best epoch (early stopping after P epochs without gain).
 --micro_q splits each optimizer step into forward/backward passes of that many queries (same
 gradient, less GPU memory).
+--resume makes a stopped run continue instead of starting over: every --save_min minutes and after every epoch
+the model, optimizer, schedule and random-number states go to outputs/ckpt/<name>/resume.pt, and the scores of a
+val/test pass go to outputs/cands/<name>_<split>_tta<t>_partial.npz. A rerun with the same settings picks both up
+and continues with the batches an uninterrupted run would have drawn.
 """
 import argparse
 import contextlib
@@ -37,6 +41,7 @@ import html
 import json
 import re
 import math
+import os
 import time
 import zlib
 from pathlib import Path
@@ -200,21 +205,50 @@ def main(args):
             torch.cuda.empty_cache()
             print(f"  [{tag}] GPU memory in use {torch.cuda.memory_allocated() / 2**30:.2f} GB", flush=True)
 
+    def weights_sha1():
+        h = hashlib.sha1()
+        for p in model.parameters():
+            h.update(p.detach().cpu().numpy().tobytes())
+        return h.hexdigest()
+
     @torch.no_grad()
-    def score_pairs(qs, its):
+    def score_pairs(qs, its, part=None):
+        # part (--resume): file that keeps the scores done so far, written every --save_min minutes; it is
+        # reused only for the same pairs, batches and model weights, and removed when the pass is complete
         model.eval()
         order = np.argsort([len(a) + len(b) for a, b in zip(qs, its)])
         res = np.empty(len(qs), dtype=np.float32)
-        t0 = time.time()
+        start = 0
+        if part is not None:
+            sig = f"{len(qs)}|{args.eval_bs}|{args.max_len}|{zlib.crc32(order.tobytes())}|{weights_sha1()}"
+            if part.exists():
+                with np.load(part) as z:  # closed again before the file is replaced below
+                    same = str(z["sig"]) == sig
+                    if same:
+                        res, start = z["res"].copy(), int(z["done"])
+                print(f"  resumed from {part.name}: {start:,}/{len(qs):,} pairs already scored" if same else
+                      f"  {part.name} belongs to other pairs or weights: ignored", flush=True)
+        t0 = last = time.time()
         for n, s in enumerate(range(0, len(qs), args.eval_bs)):
+            if s < start:
+                continue
             idx = order[s:s + args.eval_bs]
             with amp():
                 res[idx] = model(tokenize([qs[i] for i in idx], [its[i] for i in idx])).float().cpu().numpy()
             if (n + 1) % 500 == 0:
                 print(f"  scored {s + len(idx):,}/{len(qs):,} pairs ({time.time() - t0:.0f}s)", flush=True)
+            if part is not None and time.time() - last >= args.save_min * 60:
+                tmp = part.with_name(part.name.replace(".npz", ".tmp.npz"))
+                np.savez(tmp, res=res, done=s + len(idx), sig=sig)
+                os.replace(tmp, part)  # never a half-written file
+                last = time.time()
+        if part is not None:
+            for f in (part, part.with_name(part.name.replace(".npz", ".tmp.npz"))):
+                if f.exists():
+                    f.unlink()
         return res
 
-    def score_once(queries, idx, tta=0):
+    def score_once(queries, idx, tta=0, part=None):
         qs = [qtext_of(q, tta) for q in queries]
         if args.query_mode == "chunks":
             fq, fi, starts = [], [], []
@@ -224,9 +258,9 @@ def main(args):
                     fq += qs[i]
                     fi += [itext[c]] * len(qs[i])
             print(f"  {len(fq):,} chunk-item pairs ({len(fq) / idx.size:.2f} chunks per query)", flush=True)
-            return pool_np(score_pairs(fq, fi), np.array(starts)).reshape(idx.shape).astype(np.float32)
+            return pool_np(score_pairs(fq, fi, part), np.array(starts)).reshape(idx.shape).astype(np.float32)
         return score_pairs([qs[i] for i in range(len(queries)) for _ in range(idx.shape[1])],
-                           [itext[c] for c in idx.ravel()]).reshape(idx.shape)
+                           [itext[c] for c in idx.ravel()], part).reshape(idx.shape)
 
     def rerank(queries, cands, split="val"):
         idx = cands["idx"][:, :args.depth]
@@ -242,7 +276,8 @@ def main(args):
                 assert passes[-1].shape == idx.shape, f"{f}: shape {passes[-1].shape} != {idx.shape}"
                 print(f"  TTA pass {t + 1}/{args.tta} loaded from {f.name}", flush=True)
                 continue
-            passes.append(score_once(queries, idx, t))
+            part = out / "cands" / f"{args.name}_{split}_tta{t}_partial.npz" if args.resume else None
+            passes.append(score_once(queries, idx, t, part))
             if args.tta > 1:
                 np.save(f, passes[-1])
                 print(f"  TTA pass {t + 1}/{args.tta} done ({time.time() - t0:.0f}s)", flush=True)
@@ -317,15 +352,58 @@ def main(args):
             torch.save(model.state_dict(), ckpt / "model.pt")
             tok.save_pretrained(ckpt)
 
+    # --resume: everything the next optimizer step depends on, so that a stopped run continues with the
+    # batches, negatives, review orders and dropout masks an uninterrupted run would have used
+    sha1 = lambda f: hashlib.sha1(Path(f).read_bytes()).hexdigest()
+    rs_path = out / "ckpt" / args.name / "resume.pt"
+    start_ep, start_step, perm0, last_save = 0, 0, None, time.time()
+    if args.epochs and args.resume:
+        if args.patience:
+            raise SystemExit("--resume works with a fixed number of epochs (no --patience)")
+        rs_sig = json.dumps({**{k: getattr(args, k) for k in (
+            "init", "cands", "max_len", "query_mode", "q_budget", "micro_q", "train_shuffle", "drop_review_p",
+            "clean_text", "raw_cls", "max_chunks_train", "train_limit", "limit", "neg_depth", "neg_top", "neg_top_k",
+            "neg_dedup", "group", "qbs", "epochs", "lr", "warmup")},
+            "n_train": len(train), "cands_sha1": sha1(out / "cands" / f"{args.cands}_train.npz"),
+            "pseudo_sha1": sha1(args.pseudo) if args.pseudo else ""}, sort_keys=True)
+        if rs_path.exists():
+            st = torch.load(rs_path, map_location="cpu", weights_only=False)
+            if st["sig"] == rs_sig:
+                model.load_state_dict(st["model"])
+                opt.load_state_dict(st["opt"])
+                sched.load_state_dict(st["sched"])
+                rng.bit_generator.state, rng_aug.bit_generator.state = st["rng"], st["rng_aug"]
+                torch.set_rng_state(st["torch_rng"])
+                if device == "cuda" and st["cuda_rng"] is not None:
+                    torch.cuda.set_rng_state_all(st["cuda_rng"])
+                start_ep, start_step, perm0 = st["ep"], st["step"], st["perm"]
+                print(f"resumed from {rs_path}: epoch {start_ep + 1}, step {start_step}", flush=True)
+            else:
+                print(f"{rs_path} was written with other settings or data: ignored, training starts over", flush=True)
+            del st
+
+    def save_state(ep, step, perm):
+        # ep / step: where the next optimizer step is (step 0 of a new epoch draws its own permutation)
+        rs_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = rs_path.with_suffix(".tmp")
+        torch.save({"sig": rs_sig, "ep": ep, "step": step, "perm": perm, "model": model.state_dict(),
+                    "opt": opt.state_dict(), "sched": sched.state_dict(), "rng": rng.bit_generator.state,
+                    "rng_aug": rng_aug.bit_generator.state, "torch_rng": torch.get_rng_state(),
+                    "cuda_rng": torch.cuda.get_rng_state_all() if device == "cuda" else None}, tmp)
+        os.replace(tmp, rs_path)  # never a half-written file
+
     # --patience P: val after every epoch (top-min(depths), best w), keep the best epoch, stop after P epochs
     # without a gain. The learning-rate schedule still spans --epochs, so a run stopped at epoch 2 of 4 is
     # not the same as a 2-epoch run.
     best_key, best_ep, best_state, bad = None, -1, None, 0
-    for ep in range(args.epochs):
+    for ep in range(start_ep, args.epochs):
         model.train()
-        perm = rng.permutation(len(train))
+        perm = perm0 if perm0 is not None else rng.permutation(len(train))
+        skip, perm0 = (start_step if ep == start_ep else 0), None
         t0, run_loss = time.time(), 0.0
         for step, s in enumerate(range(0, len(perm), args.qbs)):
+            if step < skip:  # done before the stop (--resume)
+                continue
             bi = perm[s:s + args.qbs]
             qs, its, off = [], [], [0]  # off[k]:off[k+1] = pairs of the k-th query (gold first)
             for i in bi:
@@ -375,9 +453,13 @@ def main(args):
             sched.step()
             run_loss += loss.item()
             if (step + 1) % args.log_every == 0:
+                n_run = min(args.log_every, step + 1 - skip)  # fewer steps in the first line after a resume
                 print(f"ep {ep + 1} step {step + 1}/{math.ceil(len(perm) / args.qbs)} "
-                      f"loss {run_loss / args.log_every:.4f} ({time.time() - t0:.0f}s)", flush=True)
+                      f"loss {run_loss / n_run:.4f} ({time.time() - t0:.0f}s)", flush=True)
                 run_loss = 0.0
+            if args.resume and time.time() - last_save >= args.save_min * 60:
+                save_state(ep, step + 1, perm)
+                last_save = time.time()
         if not args.patience:
             save_ckpt()  # every epoch (a stopped run keeps the last finished epoch)
         if args.patience or (args.eval_every_epoch and ep < args.epochs - 1):
@@ -403,6 +485,9 @@ def main(args):
                           f"(no gain {bad}/{args.patience})", flush=True)
                     if bad >= args.patience:
                         break
+        if args.resume:
+            save_state(ep + 1, 0, None)
+            last_save = time.time()
     if best_state is not None:
         model.load_state_dict(best_state)
         print(f"[val] best epoch {best_ep + 1} {args.name}  R@10={best_key[0]:.4f} (depth {min(args.depths)})",
@@ -411,11 +496,13 @@ def main(args):
     if args.epochs and not args.limit and not args.no_ckpt:
         # training finished: run_final.sh then only re-scores from this checkpoint (--zero_shot --ckpt_in)
         # the hashes tell run_final.sh whether this checkpoint was trained on the current candidates / pseudo labels
-        sha1 = lambda f: hashlib.sha1(Path(f).read_bytes()).hexdigest()
         (out / "ckpt" / args.name / "train_done.json").write_text(json.dumps(
             {"epochs": args.epochs, "patience": args.patience, "best_epoch": best_ep + 1 if best_key else args.epochs,
              "cands_sha1": sha1(out / "cands" / f"{args.cands}_train.npz"),
              "pseudo_sha1": sha1(args.pseudo) if args.pseudo else ""}))
+        for f in (rs_path, rs_path.with_suffix(".tmp")):
+            if f.exists():
+                f.unlink()  # training is complete; model.pt + train_done.json are what later steps read
 
     # ---- val: CE alone vs CE + hybrid
     if args.epochs:  # training is over: drop the AdamW state (2 fp32 copies of the weights)
@@ -510,6 +597,9 @@ if __name__ == "__main__":
     p.add_argument("--eval_every_epoch", action="store_true")
     p.add_argument("--patience", type=int, default=0,
                    help="early stopping: val after every epoch, keep the best, stop after this many without gain (0 = off)")
+    p.add_argument("--resume", action="store_true",
+                   help="continue a stopped run from outputs/ckpt/<name>/resume.pt and the partial score files")
+    p.add_argument("--save_min", type=float, default=20.0, help="--resume: minutes between saves of the state")
     p.add_argument("--lr", type=float, default=2e-5)
     p.add_argument("--warmup", type=float, default=0.1)
     p.add_argument("--eval_bs", type=int, default=128)

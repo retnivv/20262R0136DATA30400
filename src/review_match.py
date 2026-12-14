@@ -22,11 +22,18 @@ reviews split 2 + 3 once with a fixed seed, part A must find part B among the 2,
 This is easier than the real task (parts of one review set are more alike than two different samples of reviews
 of the same item, F8), so it only shows that training works.
 
-  python src/review_match.py --name rm_base --init bert-base-uncased --epochs 3
+--emb FILE: after training, the chunk vectors of every review set the two-case rule compares (val split, test,
+all 20,000 train items) are written to FILE (keys val/test/full + _emb/_own; src/final_fuse.py --dense reads it).
+--encode_only: no training, the finished checkpoint outputs/ckpt/<name> is loaded and only FILE is written (the
+quick reproduction from a downloaded checkpoint). A finished training leaves outputs/ckpt/<name>/train_done.json.
+A stopped training starts over (it is short: 3 epochs of ~14 min on an 8 GB laptop GPU).
+
+  python src/review_match.py --name rm_base --init bert-base-uncased --epochs 3 --emb outputs/cands/rm_base_emb.npz
 """
 import argparse
 import json
 import math
+import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,6 +58,21 @@ def set_scores(ua, oa, ub, ob, tau):
     return (A.T @ best_b / ca[:, None] + best_a @ B / cb) / 2
 
 
+def encode_sets(ret, path, sets):
+    """chunk vectors (float32) and the review set each chunk belongs to, for every (name, review sets) in `sets`"""
+    t0, E = time.time(), {}
+    for name, qs in sets:
+        emb, own = ret.encode_queries(qs)
+        E[name + "_emb"], E[name + "_own"] = emb.astype(np.float32), np.asarray(own)
+        print(f"encoded {name}: {len(emb):,} chunks of {len(qs):,} review sets ({time.time() - t0:.0f}s)", flush=True)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.stem + ".tmp.npz")
+    np.savez(tmp, **E)
+    os.replace(tmp, path)  # a stop during the write leaves no half file under the final name
+    print(f"review-set vectors -> {path}")
+
+
 def halves(q, perm, k):
     r = [q["reviews"][i] for i in perm]
     return {"reviews": r[:k]}, {"reviews": r[k:]}
@@ -60,19 +82,39 @@ def main(args):
     set_seed()
     device = "cuda" if torch.cuda.is_available() and not args.cpu else "cpu"
     out = Path(args.out_dir)
-    _, full, _ = load_data(args.data_dir)
+    _, full, test = load_data(args.data_dir)
     train, val = train_val_split(full)
+    sets = [("val", val), ("test", test), ("full", full)]  # what --emb encodes: always the val split, never cut by --train_all
     if args.train_all:  # final model: every train item (no held-out check left)
         train = full
     if args.limit:
         train, val = train[:args.limit], val[:max(args.limit // 4, 8)]
+        sets = [(n, qs[:args.limit]) for n, qs in sets]
+    ckpt = out / "ckpt" / args.name
+    saved = {}
+    if args.encode_only:
+        if not args.emb:
+            raise SystemExit("--encode_only needs --emb FILE")
+        if not (ckpt / "retriever.json").exists():
+            raise SystemExit(f"--encode_only: no checkpoint in {ckpt}")
+        saved = json.loads((ckpt / "retriever.json").read_text())
+        args.init, args.c_budget = str(ckpt), saved.get("c_budget", args.c_budget)
     cfg = SimpleNamespace(model=args.init, query_mode="chunks", q_max_len=384, r_max_len=128, c_budget=args.c_budget,
                           p_max_len=256, tau=args.tau, eval_bs=args.eval_bs)
     ret = Retriever(cfg, device)
+    # e5 models: both review sets get "query: " (e5's form for symmetric tasks). Retriever turns the prefixes on when
+    # the model name / folder contains "e5"; a checkpoint that recorded its prefix is read by that record instead.
+    if "prefix" in saved:
+        ret.qp, ret.pp = ("query: ", "passage: ") if saved["prefix"] == "e5" else ("", "")
+    prefix = "e5" if ret.qp else "none"
+    if args.encode_only:
+        print(f"review matcher: checkpoint {ckpt} (text prefixes: {prefix}), encoding only")
+        encode_sets(ret, args.emb, sets)
+        return
     if args.grad_ckpt:
         ret.model.bert.gradient_checkpointing_enable()
-    print(f"review matcher: init={args.init} device={device} train items={len(train):,} held-out items={len(val):,} "
-          f"chunks <= {args.c_budget} tokens, batches by {args.batch_by}")
+    print(f"review matcher: init={args.init} (text prefixes: {prefix}) device={device} train items={len(train):,} "
+          f"held-out items={len(val):,} chunks <= {args.c_budget} tokens, batches by {args.batch_by}")
 
     # held-out pairs: one fixed 2 + 3 split per val item
     erng = np.random.default_rng(0)
@@ -100,7 +142,8 @@ def main(args):
     sched = get_linear_schedule_with_warmup(opt, int(args.warmup * steps), steps)
     rng = np.random.default_rng(SEED)
     cat_key = [str(q.get("category_path", "")) for q in train]
-    ckpt = out / "ckpt" / args.name
+    if not args.no_ckpt and (ckpt / "train_done.json").exists():
+        (ckpt / "train_done.json").unlink()  # a new training of this name: the marker comes back when it finishes
     t_start = time.time()
     for ep in range(args.epochs):
         ret.model.train()
@@ -141,12 +184,17 @@ def main(args):
             ret.model.bert.save_pretrained(ckpt)
             ret.tok.save_pretrained(ckpt)
             (ckpt / "retriever.json").write_text(json.dumps(
-                {"query_mode": "chunks", "q_max_len": 384, "r_max_len": 128, "c_budget": args.c_budget, "p_max_len": 256, "tau": args.tau}, indent=2))
+                {"query_mode": "chunks", "q_max_len": 384, "r_max_len": 128, "c_budget": args.c_budget, "p_max_len": 256,
+                 "tau": args.tau, "prefix": prefix}, indent=2))
     (out / "logs").mkdir(parents=True, exist_ok=True)
     (out / "logs" / f"{args.name}_result.json").write_text(json.dumps(
         {"args": vars(args), "log": log, "train_seconds": round(time.time() - t_start)}, indent=2))
     if device == "cuda":
         print(f"peak GPU memory {torch.cuda.max_memory_allocated() / 2 ** 30:.2f} GB")
+    if not args.no_ckpt:
+        (ckpt / "train_done.json").write_text(json.dumps({"epochs": args.epochs, "train_items": len(train), "log": log}, indent=2))
+    if args.emb:
+        encode_sets(ret, args.emb, sets)
     print(f"done {args.name} ({time.time() - t_start:.0f}s)" + ("" if args.no_ckpt else f", checkpoint in {ckpt}"))
 
 
@@ -169,6 +217,8 @@ if __name__ == "__main__":
     p.add_argument("--log_every", type=int, default=50)
     p.add_argument("--grad_ckpt", action="store_true", help="gradient checkpointing (less GPU memory)")
     p.add_argument("--no_ckpt", action="store_true")
+    p.add_argument("--emb", default=None, help="npz file for the chunk vectors of the val / test / all train review sets")
+    p.add_argument("--encode_only", action="store_true", help="no training: load outputs/ckpt/<name> and write --emb")
     p.add_argument("--cpu", action="store_true")
     p.add_argument("--limit", type=int, default=0, help="smoke test: first N train items")
     p.add_argument("--max_steps", type=int, default=0, help="smoke test: stop each epoch after N steps")

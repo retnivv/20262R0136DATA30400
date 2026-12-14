@@ -58,8 +58,11 @@ def main(args):
     print(f"bm25 index ({time.time() - t0:.0f}s)")
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    ret = Retriever(retriever_config(args), device)
-    ret.qp, ret.pp = ("query: ", "passage: ") if args.prefix == "e5" else ("", "")
+    cfg = retriever_config(args)
+    prefix = args.prefix or getattr(cfg, "prefix", "none")  # retriever.json of an e5 checkpoint says "e5"
+    ret = Retriever(cfg, device)
+    ret.qp, ret.pp = ("query: ", "passage: ") if prefix == "e5" else ("", "")
+    print(f"text prefixes: {prefix}")
     t0 = time.time()
     item_emb = ret.encode_items(catalog)
     print(f"items encoded with {args.ckpt} ({time.time() - t0:.0f}s)")
@@ -137,8 +140,8 @@ if __name__ == "__main__":
     p.add_argument("--name", default="hybrid_bert")
     p.add_argument("--student_id", default="2021190616")
     p.add_argument("--ckpt", default="outputs/ckpt/ft_bert_listwise_neg3_ep8", help="fine-tuned bi-encoder folder")
-    p.add_argument("--prefix", choices=["none", "e5"], default="none",
-                   help="e5 only: the query:/passage: prefixes used in fine-tuning")
+    p.add_argument("--prefix", choices=["none", "e5"], default=None,
+                   help="query:/passage: prefixes of e5 checkpoints (default: what the checkpoint's retriever.json says)")
     p.add_argument("--k1", type=float, default=3.0)
     p.add_argument("--b", type=float, default=1.0)
     p.add_argument("--alphas", type=float, nargs="+",

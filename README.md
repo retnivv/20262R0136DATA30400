@@ -146,7 +146,7 @@ pip install -r requirements.txt
 | `src/pick_pseudo.py` | pseudo labels from one cross-encoder run (used by `run_final.sh`) |
 | `src/final_fuse.py` | final score fusion, hubness reduction, Kaggle files |
 | `src/two_case.py` | two-case rule of the fusion: review memory features (review-to-review BM25, timestamp likelihood ratio, ...) and the merge |
-| `src/review_match.py` | review-to-review bi-encoder (pilot; not part of the final pipeline) |
+| `src/review_match.py` | review-to-review bi-encoder for the two-case rule (step `rm` of `run_final.sh`; used by the `best` version) |
 | `run_tta.sh` | test-time augmentation (2 review orders averaged) on a cross-encoder of `run_final.sh` |
 | `aws_one_cell.py` | optional: runs the same scripts in one SageMaker notebook cell |
 | `docs/eda.md` | EDA findings |

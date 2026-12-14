@@ -17,11 +17,17 @@ Query modes (how the 5 reviews become the query side):
   chunks      : whole reviews packed into chunks of <= --c_budget tokens (as the cross-encoder does), one vector
                 per chunk, chunk scores pooled like review_lse
 The pooled score stays on the cosine scale, so every loss below works unchanged.
+
+--resume makes a stopped run continue instead of starting over: after every epoch the model, optimizer, schedule,
+random-number states and the best epoch so far go to outputs/ckpt/<name>/resume.pt; a rerun with the same settings
+continues with the next epoch, with the batches an uninterrupted run would have drawn. While such a run is not
+finished, outputs/ckpt/<name>/in_progress exists (run_final.sh does not build candidates from a half-trained model).
 """
 import argparse
 import contextlib
 import json
 import math
+import os
 import time
 from pathlib import Path
 
@@ -179,7 +185,9 @@ RETRIEVER_KEYS = ("query_mode", "q_max_len", "r_max_len", "c_budget", "p_max_len
 def save_ckpt(ret, ckpt, args):
     ret.model.bert.save_pretrained(ckpt)
     ret.tok.save_pretrained(ckpt)
-    (Path(ckpt) / "retriever.json").write_text(json.dumps({k: getattr(args, k) for k in RETRIEVER_KEYS}, indent=2))
+    # prefix: e5 checkpoints are trained with "query: " / "passage: " in front of the texts; hybrid.py reads it back
+    (Path(ckpt) / "retriever.json").write_text(json.dumps(
+        {**{k: getattr(args, k) for k in RETRIEVER_KEYS}, "prefix": "e5" if ret.qp else "none"}, indent=2))
 
 
 def search(q_emb, item_emb, k, batch=2048):
@@ -332,7 +340,48 @@ def main(args):
         args.eval_every_epoch = True
     log, best, best_ep, best_state, bad = [], (-1.0, -1.0), 0, None, 0
     ckpt = out / "ckpt" / args.name
-    for ep in range(args.epochs):
+
+    # --resume: the state after the last finished epoch, so that a stopped run continues with the batches,
+    # negatives, review orders and dropout masks an uninterrupted run would have used
+    rs_path, mark, start_ep = ckpt / "resume.pt", ckpt / "in_progress", 0
+    if args.resume:
+        skip = ("resume", "data_dir", "out_dir", "student_id", "eval_bs", "log_every", "skip_test", "eval_hybrid")
+        rs_sig = json.dumps({**{k: v for k, v in vars(args).items() if k not in skip}, "n_train": len(train)},
+                            sort_keys=True)
+        ckpt.mkdir(parents=True, exist_ok=True)
+        mark.touch()
+        if rs_path.exists():
+            st = torch.load(rs_path, map_location="cpu", weights_only=False)
+            if st["sig"] == rs_sig:
+                ret.model.load_state_dict(st["model"])
+                with torch.no_grad():
+                    bias.copy_(st["bias"])
+                opt.load_state_dict(st["opt"])
+                sched.load_state_dict(st["sched"])
+                rng.bit_generator.state, rng_aug.bit_generator.state = st["rng"], st["rng_aug"]
+                torch.set_rng_state(st["torch_rng"])
+                if device == "cuda" and st["cuda_rng"] is not None:
+                    torch.cuda.set_rng_state_all(st["cuda_rng"])
+                log, best, best_ep, best_state, bad = st["log"], st["best"], st["best_ep"], st["best_state"], st["bad"]
+                item_emb, val_pred = st["item_emb"], st["val_pred"]
+                start_ep = args.epochs if (args.patience and bad >= args.patience) else st["ep"]
+                print(f"resumed from {rs_path}: {st['ep']} epoch(s) done, best so far epoch {best_ep}", flush=True)
+            else:
+                print(f"{rs_path} was written with other settings or data: ignored, training starts over", flush=True)
+            del st
+
+    def save_state(ep_done):
+        tmp = rs_path.with_suffix(".tmp")
+        torch.save({"sig": rs_sig, "ep": ep_done, "model": ret.model.state_dict(), "bias": bias.detach().cpu(),
+                    "opt": opt.state_dict(), "sched": sched.state_dict(), "rng": rng.bit_generator.state,
+                    "rng_aug": rng_aug.bit_generator.state, "torch_rng": torch.get_rng_state(),
+                    "cuda_rng": torch.cuda.get_rng_state_all() if device == "cuda" else None,
+                    "log": log, "best": best, "best_ep": best_ep, "best_state": best_state, "bad": bad,
+                    "item_emb": item_emb if best_state is not None else None,
+                    "val_pred": val_pred if best_state is not None else None}, tmp)
+        os.replace(tmp, rs_path)  # never a half-written file
+
+    for ep in range(start_ep, args.epochs):
         ret.model.train()
         perm = rng.permutation(len(train))
         t0, run_loss = time.time(), 0.0
@@ -376,6 +425,8 @@ def main(args):
             # not evaluated this epoch: still save so a stopped notebook doesn't lose everything
             if not args.no_ckpt:
                 save_ckpt(ret, ckpt, args)
+            if args.resume:
+                save_state(ep + 1)
             continue
         e_item_emb, e_val_pred, r1, r10 = evaluate(ret, val, catalog, item_ids)
         log.append({"epoch": ep + 1, "R@1": r1, "R@10": r10})
@@ -389,9 +440,11 @@ def main(args):
                 save_ckpt(ret, ckpt, args)  # the checkpoint folder always holds the best epoch
         else:
             bad += 1
-            if args.patience and bad >= args.patience:
-                print(f"early stop after epoch {ep + 1}: no val improvement for {bad} epochs")
-                break
+        if args.resume:
+            save_state(ep + 1)
+        if not improved and args.patience and bad >= args.patience:
+            print(f"early stop after epoch {ep + 1}: no val improvement for {bad} epochs")
+            break
 
     print(f"[val] best epoch {best_ep} {args.name}  R@1={best[1]:.4f}  R@10={best[0]:.4f}")
     ret.model.load_state_dict(best_state)  # test uses the best epoch, not the last one
@@ -403,6 +456,10 @@ def main(args):
         {"args": vars(args), "val": log, "best_epoch": best_ep, "stopped_epoch": log[-1]["epoch"],
          "recall": recall_log}, indent=2))
     save_predictions(out / f"{args.name}_val_top10.json", [q["query_id"] for q in val], val_pred.tolist())
+    if args.resume:  # finished: the checkpoint folder now holds the final (best-epoch) model only
+        for f in (rs_path, rs_path.with_suffix(".tmp"), mark):
+            if f.exists():
+                f.unlink()
     if args.skip_test:
         return
 
@@ -452,6 +509,8 @@ if __name__ == "__main__":
                    help="early stopping: stop after this many epochs without val improvement (0 = off); "
                         "turns on --eval_every_epoch, the best epoch is kept")
     p.add_argument("--pseudo", default=None, help="JSON of pseudo-labelled val/test queries (self_train.py)")
+    p.add_argument("--resume", action="store_true",
+                   help="continue a stopped run from outputs/ckpt/<name>/resume.pt (saved after every epoch)")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--skip_test", action="store_true")
     a = p.parse_args()

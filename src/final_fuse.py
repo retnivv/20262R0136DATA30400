@@ -4,8 +4,10 @@ Over the candidates the cross-encoder scored (outputs/cands/<scores>_test_scores
   1. meta = z(CE) + w z(hybrid), w = the hybrid weight rerank.py picked on val.
   2. the train reviews as a memory (train items can be test answers, TA 11-15). --rule:
      two_case (default; src/two_case.py): the candidates are split into train items and the rest. Train candidates
-        get the evidence of the query's reviews against their own 5 train reviews: review-to-review BM25 (--zr_w) and
-        the likelihood ratio of the review timestamps (--time_w; optionally helpful votes etc.). Each side is turned
+        get the evidence of the query's reviews against their own 5 train reviews: review-to-review BM25 (--zr_w), the
+        set-to-set score of the review-to-review bi-encoder (--zd_w with --dense: the chunk vectors written by
+        review_match.py --emb) and the likelihood ratio of the review timestamps (--time_w; optionally helpful
+        votes, review length, verified purchase). Each side is turned
         into probabilities (softmax, temperature fitted on val) and the two lists are merged with the share p of
         queries whose answer is a train item (--p, or per query with --gate). Optional: --cat_w (time prior from the
         catalog text for the other side), --outside (train items outside the candidate list).
@@ -24,6 +26,8 @@ Writes outputs/submissions/<id>_<tag>.csv (the --primary setting), <id>_<tag>_no
 <id>_<tag>_t<tau>_l<lam>.csv for every --hub setting, plus top-10 JSON files for the case studies.
 
   python src/final_fuse.py --scores final_teacher --tag teacher --hub 2:0.5 4:0.5 --primary 2:0.5   (Kaggle 0.82888)
+  python src/final_fuse.py --scores final_ce --tag best --time_model mix --help_w 0.5 --len_w 0.5 --ver_w 0.5 \
+         --cat_w 1.0 --gate mass --outside 5 --zd_w 1.0 --dense outputs/cands/rm_base_emb.npz   (Kaggle 0.86927)
   python src/final_fuse.py --scores final_teacher --tag clean --hub --primary none   (no test-pool step)
   python src/final_fuse.py --scores final_ce --tag old --rule aug --rev_w 1.0 --hub 4:0.5 2:0.5 --primary 4:0.5
 """
@@ -84,7 +88,8 @@ def main(args):
         report["rev_w"] = args.rev_w
     else:
         n = len(catalog)
-        wts = {"zr": args.zr_w, "time": args.time_w, "help": args.help_w, "len": args.len_w, "ver": args.ver_w, "rate": args.rate_w}
+        wts = {"zr": args.zr_w, "zd": args.zd_w, "time": args.time_w, "help": args.help_w, "len": args.len_w,
+               "ver": args.ver_w, "rate": args.rate_w}
         tm = TimeModel(review_times(full_train), review_times(tr), args.time_model)
         fms = {f: FieldModel(f, tr) for f in ("help", "len", "ver", "rate") if wts[f]}
         mem_tr = np.isin(ids, [q["item_id"] for q in tr])
@@ -98,8 +103,24 @@ def main(args):
         for m in fms.values():
             print(m.describe())
         short = 100 if args.outside else 0
-        Fv = memory_features(val, tr, idx_v, pos, n, tm, fms, short)            # val: memory = the train split
-        Ft = memory_features(test, full_train, idx_t, pos, n, tm, fms, short)   # test: memory = all train queries
+        # review bi-encoders (--dense): chunk vectors of the val / test / all train review sets; the train split's
+        # rows are cut out of the latter for the val check
+        if bool(args.zd_w) != bool(args.dense):
+            raise SystemExit("--zd_w and --dense go together")
+        E = []
+        row = {q["query_id"]: i for i, q in enumerate(full_train)}
+        keep = np.array([row[q["query_id"]] for q in tr])
+        for f in args.dense:
+            Z = np.load(f)
+            e = {k: (Z[k + "_emb"], Z[k + "_own"]) for k in ("val", "test", "full")}
+            cnt = np.bincount(e["full"][1])
+            start = np.cumsum(cnt) - cnt
+            e["tr"] = (e["full"][0][np.concatenate([np.arange(start[r], start[r] + cnt[r]) for r in keep])],
+                       np.repeat(np.arange(len(keep)), cnt[keep]))
+            E.append(e)
+        dn = lambda q, m: [(*e[q], *e[m]) for e in E] or None
+        Fv = memory_features(val, tr, idx_v, pos, n, tm, fms, short, dn("val", "tr"))            # val: memory = the train split
+        Ft = memory_features(test, full_train, idx_t, pos, n, tm, fms, short, dn("test", "full"))   # test: memory = all train queries
         lcv = lct = lct18 = None
         if args.cat_w:
             ct = CatalogTime(catalog)
@@ -112,7 +133,7 @@ def main(args):
         base_t, ext_t, d_t, pr_t = two_case(pair_t, idx_t, Ft, p=args.p, lcat=lct, **kw)
         if args.gate != "none":
             # the gate's reference sample: the test queries against the same memory as val (the train split)
-            F18 = memory_features(test, tr, idx_t, pos, n, tm, fms, short)
+            F18 = memory_features(test, tr, idx_t, pos, n, tm, fms, short, dn("test", "tr"))
             d_18, pr_18 = two_case(pair_t, idx_t, F18, lcat=lct18, **kw)[2:]
             gate = Gate(d_v, d_18, float(Fv["mem"].mean()))
             prior = (lambda pr, F: pr) if args.gate == "mass" else (lambda pr, F: np.full(len(pr), F["mem"].mean()))
@@ -127,7 +148,7 @@ def main(args):
             report["gate_mean_p"] = {"val": float(p_v.mean()), "test_train_split": float(p_18.mean()), "test": float(p_t.mean())}
         pool_t = base_t
         report.update({"temperature": t, "weights": wts, "p": args.p, "gate": args.gate, "cat_w": args.cat_w,
-                       "outside": args.outside, "time_model": args.time_model})
+                       "outside": args.outside, "time_model": args.time_model, "dense": [str(f) for f in args.dense]})
 
     is_train = np.isin(ids, list(rv))
     qids = [q["query_id"] for q in test]
@@ -182,6 +203,9 @@ if __name__ == "__main__":
     p.add_argument("--rule", default="two_case", choices=["two_case", "aug"], help="how the train reviews are used")
     p.add_argument("--p", type=float, default=0.5, help="two_case: share of queries whose answer is a train item")
     p.add_argument("--zr_w", type=float, default=0.5, help="two_case: weight of the review-to-review BM25 z-score")
+    p.add_argument("--zd_w", type=float, default=0.0, help="two_case: weight of the review bi-encoder z-score (needs --dense)")
+    p.add_argument("--dense", nargs="*", default=[],
+                   help="two_case: chunk-vector files of review bi-encoders (review_match.py --emb); several are averaged")
     p.add_argument("--time_w", type=float, default=0.5, help="two_case: weight of the timestamp likelihood ratio")
     p.add_argument("--time_model", default="single", choices=["single", "mix"], help="two_case: time density")
     p.add_argument("--help_w", type=float, default=0.0, help="two_case: weight of the helpful_vote likelihood ratio")

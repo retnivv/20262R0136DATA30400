@@ -1,18 +1,27 @@
 #!/bin/bash
-# Final pipeline: 5 reviews -> top-10 item ids. GPU (one L4). Three versions come out of one run:
+# Final pipeline: 5 reviews -> top-10 item ids. GPU (one L4). Four versions come out of one run:
 #   clean    (<id>_clean.csv)    uses only the training data: no pseudo labels, no test-pool step
 #   teacher  (<id>_teacher.csv)  the same model + hubness reduction over the test pool (Kaggle 0.82888, the best
 #                                submission as of 2026-12-12)
 #   final    (<id>_final.csv)    + pseudo labels from the unlabelled val/test reviews (a second cross-encoder)
 #                                + hubness reduction
-#   (the last two read the test reviews, never a test label; kept apart from clean because their use of the test
+#   best     (<id>_best.csv)     the final model with the full two-case rule: + a review-to-review bi-encoder and
+#                                the helpful-vote / length / verified / catalog-time signals, gate by the
+#                                train-item mass (Kaggle 0.86927 on 2026-12-13, the best submission; made then
+#                                with src/probes/fuse_grid.py, this call writes the same file byte for byte)
+#   (the last three read the test reviews, never a test label; kept apart from clean because their use of the test
 #   set is a rule question for the TA)
 #
 #   step     what                                                                    output
+#   dapt     (only with CE_INIT=dapt) bert-base-uncased pretrained one more epoch    outputs/ckpt/dapt_bert
+#            on the provided text: catalog + train / test reviews, masked LM +
+#            same-source pair task, no label (src/dapt_pretrain.py)
 #   bi       bi-encoder ft_bert_c510: bert-base-uncased, reviews packed into chunks  outputs/ckpt/ft_bert_c510
 #            of <= 510 tokens (no review is cut), chunk scores pooled by logsumexp,
 #            item text <= 256 tokens; listwise loss, in-batch + 3 BM25 hard negatives,
 #            up to 8 epochs, best val epoch kept (as run_bi_c510.sh)
+#            RETRIEVER=e5: the same from intfloat/e5-base ("query: " / "passage: "     outputs/ckpt/ft_e5_c510
+#            prefixes) -> candidates hybrid_e5, every later name gets _e5
 #   hyb      hybrid = 0.3 z(BM25 k1=3 b=1) + 0.7 z(bi-encoder) (alpha on val),         outputs/cands/hybrid_c510_*.npz
 #            top-100 candidates for train / val / test
 #   teacher  cross-encoder on train only (= the clean version's model and the         outputs/ckpt/final_teacher,
@@ -21,6 +30,12 @@
 #            margin >= m (m = smallest value with 90% rank-1 precision on val),
 #            one query per item (src/pick_pseudo.py)
 #   final    the same recipe from bert-base-uncased on train + pseudo labels          outputs/ckpt/final_ce, ..._scores.npz
+#   rm       review-to-review bi-encoder rm_base (src/review_match.py): the 5 reviews   outputs/ckpt/rm_base,
+#            of a train-split item split 2 + 3 at random are a positive pair, in-batch   outputs/cands/rm_base_emb.npz
+#            negatives from the same / neighbouring category, 3 epochs; then the chunk
+#            vectors of the val / test / all train review sets. No label, no test
+#            review in training. REVIEW_ENC=e5: from intfloat/e5-base (rm_e5).
+#            Independent of the other steps; only the best version reads it.
 #   fuse     meta = z(CE) + w z(hybrid), then the two-case rule with the train reviews as a memory
 #            (src/final_fuse.py, src/two_case.py; CPU, ~3 min; runs right after each cross-encoder): train candidates
 #            get 0.5 z(review-to-review BM25) + 0.5 * the timestamp likelihood ratio against their own 5 train
@@ -28,6 +43,8 @@
 #            clean:   teacher scores, no hubness -> <id>_clean.csv
 #            teacher: teacher scores + hubness reduction tau 2, lam 0.5 -> <id>_teacher.csv (+ tau 4, no-hubness files)
 #            final:   final scores + the same -> <id>_final.csv
+#            best:    final scores, rule settings $BEST (below) + the rm vectors, hubness $PRIMARY -> <id>_best.csv
+#                     (skipped with a message while outputs/cands/<rm>_emb.npz is missing)
 #
 # Cross-encoder recipe (teacher and final, identical): [CLS] review chunk [SEP] item text [SEP], reviews packed
 # into chunks of <= 320 tokens (item gets the rest of 512), chunk scores pooled by logsumexp; listwise loss over
@@ -37,38 +54,78 @@
 # epoch (top-30); val then picks the rerank depth (30 / 50 / 100) and the hybrid weight w.
 # Pilots behind each choice: experiments.md.
 #
-# Resuming: a step is skipped when its output is there and newer than its inputs (FORCE=1 redoes everything).
-# A cross-encoder whose training finished on the same candidates / pseudo labels (hashes in
-# outputs/ckpt/<name>/train_done.json) is only re-scored from its checkpoint; this is also the quick
+# Resuming: run the same command again. A step is skipped when its output is there and newer than its inputs
+# (FORCE=1 redoes everything). A cross-encoder whose training finished on the same candidates / pseudo labels
+# (hashes in outputs/ckpt/<name>/train_done.json) is only re-scored from its checkpoint; this is also the quick
 # reproduction from the Google Drive checkpoints (README). pick_pseudo.py leaves an identical file untouched.
-# A stop in the middle of training restarts that cross-encoder.
+# A stop in the middle of a step loses little (RESUME=1, the default): the bi-encoder continues after its last
+# finished epoch, a cross-encoder from its last saved state (every 20 minutes and after every epoch), a val / test
+# scoring pass from its last saved scores (every 20 minutes); model, optimizer, schedule and random-number states
+# are restored, so the run continues with the batches an uninterrupted run would have drawn. The review-to-review
+# encoder (short) starts over; once its training finished (outputs/ckpt/<rm>/train_done.json) only the vectors
+# are written again.
+# Another machine: the extra steps "pack" / "pack_full" (not in the default STEPS) write outputs/state<names>.zip
+# with what the remaining steps need (pack: candidates, finished scores, pseudo labels, logs; pack_full: also the
+# checkpoint folders with the state of a stopped training). There: python src/pack_state.py unpack <zip>, then the
+# same run_final.sh command.
 # Time on one L4 (estimates from the pilots): bi ~1.5 h, hyb ~10 min; teacher ~3 h training + ~40 min val
 # + test at the depth val picks (30: ~1.3 h, 50: ~2.2 h, 100: ~4.3 h); final ~3.3 h + ~40 min + the same;
-# fuse ~2 min each. Both cross-encoders: ~10 h (both pick 30) to ~16 h (both pick 100).
+# fuse ~2 min each (best ~4 min). Both cross-encoders: ~10 h (both pick 30) to ~16 h (both pick 100).
+# rm: ~55 min on an 8 GB laptop GPU (RTX 4060; 3 epochs of ~14 min + encoding), not measured on an L4.
 #
-# usage: bash run_final.sh [DATA_DIR] [STUDENT_ID] [STEPS]       STEPS default: "bi hyb teacher pseudo final fuse"
+# usage: bash run_final.sh [DATA_DIR] [STUDENT_ID] [STEPS]       STEPS default: "dapt bi hyb teacher pseudo final rm fuse"
+#        RETRIEVER=bert|e5  bi-encoder start: bert-base-uncased (default) or intfloat/e5-base (names *_e5)
+#        CE_INIT=bert|dapt  cross-encoder start: bert-base-uncased (default) or the step-dapt model (names *_dapt)
+#        REVIEW_ENC=bert|e5 review-to-review encoder start (default: as RETRIEVER): rm_base or rm_e5
 #        BI_SHUF=1          bi-encoder also shuffles the review order (ft_bert_c510s / hybrid_c510s, names *_s)
 #        CE_EPOCHS=3 DEPTHS="30 50 100"   cross-encoder epochs, rerank depths val picks from (DEPTHS=30: fixed)
+#        TEACHER_DEPTHS=30  depths of the teacher only (default: DEPTHS). Its test scores are needed at rank 1-2
+#                           for the pseudo labels; 30 instead of 100 saves ~3.5 h on an L4 (the clean / teacher
+#                           files are then reranked at depth 30)
+#        RESUME=0           start a stopped step over instead of continuing it
 #        HUB="2:0.5 4:0.5"  PRIMARY=2:0.5   hubness settings of the teacher / final versions (PRIMARY=none: no hubness)
 #        FUSE="..."         extra arguments for src/final_fuse.py (default: its two-case rule defaults;
 #                           FUSE="--rule aug --rev_w 1.0" = the rule before 2026-12-12)
+#        BEST="..."         rule settings of the best version (default: those of the 0.86927 submission)
 #        DRY_RUN=1          print the commands only
 set -o pipefail
 DATA_DIR=${1:-data}
 STUDENT_ID=${2:-2021190616}
-STEPS=${3:-"bi hyb teacher pseudo final fuse"}
+STEPS=${3:-"dapt bi hyb teacher pseudo final rm fuse"}
 PY=${PYTHON:-python}
+RETRIEVER=${RETRIEVER:-bert}
+CE_INIT=${CE_INIT:-bert}
 CE_EPOCHS=${CE_EPOCHS:-3}
 DEPTHS=${DEPTHS:-"30 50 100"}
+TEACHER_DEPTHS=${TEACHER_DEPTHS:-$DEPTHS}
+RES=""; [ "${RESUME:-1}" = "1" ] && RES="--resume"
 HUB=${HUB:-"2:0.5 4:0.5"}
 PRIMARY=${PRIMARY:-2:0.5}
 FUSE=${FUSE:-}
+BEST=${BEST:-"--time_model mix --help_w 0.5 --len_w 0.5 --ver_w 0.5 --cat_w 1.0 --gate mass --outside 5 --zd_w 1.0"}
 cd "$(dirname "$0")"
 export PYTHONUNBUFFERED=1
 mkdir -p outputs/logs outputs/pseudo
 
-BI=ft_bert_c510; HYB=hybrid_c510; SHUF=""; SFX=""
-if [ "${BI_SHUF:-0}" = "1" ]; then BI=ft_bert_c510s; HYB=hybrid_c510s; SHUF="--train_shuffle"; SFX="_s"; fi
+case $RETRIEVER in
+  bert) BI_MODEL=bert-base-uncased; BI=ft_bert_c510; HYB=hybrid_c510; SFX="" ;;
+  e5)   BI_MODEL=intfloat/e5-base;  BI=ft_e5_c510;   HYB=hybrid_e5;   SFX="_e5" ;;
+  *) echo "RETRIEVER must be bert or e5"; exit 1 ;;
+esac
+SHUF=""
+if [ "${BI_SHUF:-0}" = "1" ]; then BI=${BI}s; HYB=${HYB}s; SHUF="--train_shuffle"; SFX="${SFX}_s"; fi
+DAPT=outputs/ckpt/dapt_bert
+case $CE_INIT in
+  bert) INIT=bert-base-uncased ;;
+  dapt) INIT=$DAPT; SFX="${SFX}_dapt" ;;
+  *) echo "CE_INIT must be bert or dapt"; exit 1 ;;
+esac
+case ${REVIEW_ENC:-$RETRIEVER} in
+  bert) RM=rm_base; RM_INIT=bert-base-uncased ;;
+  e5)   RM=rm_e5;   RM_INIT=intfloat/e5-base ;;
+  *) echo "REVIEW_ENC must be bert or e5"; exit 1 ;;
+esac
+RM_EMB=outputs/cands/${RM}_emb.npz
 TEACHER=final_teacher$SFX; FINAL=final_ce$SFX
 PSEUDO=outputs/pseudo/$TEACHER.json
 
@@ -100,14 +157,14 @@ need() {  # need <file...>: stop with a message if an input is missing
   local f; for f in "$@"; do [ -f "$f" ] || { echo "!! missing $f (run the step that makes it first)"; exit 1; }; done
 }
 
-CE="--data_dir $DATA_DIR --student_id $STUDENT_ID --init bert-base-uncased --cands $HYB --max_len 512
+CE="--data_dir $DATA_DIR --student_id $STUDENT_ID --init $INIT --cands $HYB --max_len 512
     --query_mode chunks --q_budget 320 --max_chunks_train 3 --neg_top 10 --neg_top_k 3 --neg_dedup 0.5
-    --train_shuffle --epochs $CE_EPOCHS --eval_every_epoch --depths $DEPTHS --eval_bs 64"
+    --train_shuffle --epochs $CE_EPOCHS --eval_every_epoch --eval_bs 64 $RES"
 
 sha() { [ -f "$1" ] && sha1sum "$1" | cut -c1-40; }
 
-ce_step() {  # ce_step <name> <pseudo file or ""> [extra args]: train + score, or only score a finished checkpoint
-  local name=$1 pseudo=$2; shift 2
+ce_step() {  # ce_step <name> <pseudo file or ""> <depths> [extra args]: train + score, or only score a finished checkpoint
+  local name=$1 pseudo=$2 depths=$3; shift 3
   local done=outputs/ckpt/$name/train_done.json ok=""
   # finished = train_done.json exists and records the hashes of the current candidates (and pseudo labels)
   if [ -z "$FORCE" ] && [ -f $done ] && grep -q "\"$(sha outputs/cands/${HYB}_train.npz)\"" $done; then
@@ -116,9 +173,9 @@ ce_step() {  # ce_step <name> <pseudo file or ""> [extra args]: train + score, o
   fi
   if [ -n "$ok" ]; then
     echo "training of $name already finished ($done) -> scoring val + test from its checkpoint"
-    step $name "$PY" src/rerank.py $CE --name $name --zero_shot --ckpt_in outputs/ckpt/$name/model.pt
+    step $name "$PY" src/rerank.py $CE --depths $depths --name $name --zero_shot --ckpt_in outputs/ckpt/$name/model.pt
   else
-    step $name "$PY" src/rerank.py $CE --name $name "$@"
+    step $name "$PY" src/rerank.py $CE --depths $depths --name $name "$@"
   fi
   [ -n "$DRY_RUN" ] || grep -E "^\[val\]|^chosen|^pseudo" outputs/logs/$name.log
 }
@@ -131,24 +188,35 @@ fuse() {  # fuse <tag> <scores name> [final_fuse.py args]
   [ -n "$DRY_RUN" ] || grep -v Warning outputs/logs/${tag}_fuse.log
 }
 
+# ---- domain-adaptive pretraining of the cross-encoder's start model (CE_INIT=dapt only)
+if [ "$CE_INIT" = dapt ] && todo dapt $DAPT/model.safetensors; then
+  step dapt_bert "$PY" src/dapt_pretrain.py --data_dir $DATA_DIR --out $DAPT --epochs 1
+  [ -n "$DRY_RUN" ] || grep "^step" outputs/logs/dapt_bert.log | tail -1
+fi
+
 # ---- retrieval: bi-encoder (only needed to make the hybrid candidates) and hybrid top-100
+# outputs/ckpt/$BI/in_progress marks a bi-encoder whose training was stopped (finetune.py --resume continues it)
 if [ -z "$FORCE" ] && [ -f outputs/cands/${HYB}_train.npz ] && [ ! -f outputs/ckpt/$BI/retriever.json ]; then
   asked bi && echo "skip bi: its candidates outputs/cands/${HYB}_*.npz are already there (the bi-encoder only makes them)"
-elif todo bi outputs/ckpt/$BI/retriever.json; then
-  step $BI "$PY" src/finetune.py --data_dir $DATA_DIR --student_id $STUDENT_ID --model bert-base-uncased \
+elif { asked bi && [ -f outputs/ckpt/$BI/in_progress ] && echo "continue bi: outputs/ckpt/$BI/in_progress is there"; } \
+     || todo bi outputs/ckpt/$BI/retriever.json; then
+  step $BI "$PY" src/finetune.py --data_dir $DATA_DIR --student_id $STUDENT_ID --model $BI_MODEL \
        --loss listwise --n_neg 3 --neg_source bm25 --epochs 8 --patience 2 --eval_every_epoch \
-       --query_mode chunks --c_budget 510 --grad_ckpt --eval_hybrid --skip_test $SHUF --name $BI
+       --query_mode chunks --c_budget 510 --grad_ckpt --eval_hybrid --skip_test $SHUF $RES --name $BI
+  [ -n "$DRY_RUN" ] || grep -E "^\[val\]|^\[val-recall\].*(dense only|a=0.3)" outputs/logs/$BI.log | tail -12
 fi
 # hybrid.py writes val, test, then train: the train file marks a finished run
 if todo hyb outputs/cands/${HYB}_train.npz outputs/ckpt/$BI/retriever.json; then
   need outputs/ckpt/$BI/retriever.json
+  [ -f outputs/ckpt/$BI/in_progress ] && { echo "!! outputs/ckpt/$BI is not finished (run the step bi again)"; exit 1; }
   step $HYB "$PY" src/hybrid.py --data_dir $DATA_DIR --student_id $STUDENT_ID --ckpt outputs/ckpt/$BI --name $HYB
 fi
 
 # ---- clean version: teacher cross-encoder (train only) -> <id>_clean.csv
 if todo teacher outputs/cands/${TEACHER}_test_scores.npz outputs/cands/${HYB}_train.npz; then
   need outputs/cands/${HYB}_train.npz outputs/cands/${HYB}_val.npz outputs/cands/${HYB}_test.npz
-  ce_step $TEACHER ""
+  [ "$CE_INIT" = dapt ] && need $DAPT/model.safetensors
+  ce_step $TEACHER "" "$TEACHER_DEPTHS"
 fi
 asked fuse && fuse clean$SFX $TEACHER --hub --primary none
 asked fuse && fuse teacher$SFX $TEACHER --hub $HUB --primary $PRIMARY
@@ -161,7 +229,35 @@ if todo pseudo $PSEUDO outputs/cands/${TEACHER}_test_scores.npz; then
 fi
 if todo final outputs/cands/${FINAL}_test_scores.npz $PSEUDO; then
   need $PSEUDO
-  ce_step $FINAL $PSEUDO --pseudo $PSEUDO
+  [ "$CE_INIT" = dapt ] && need $DAPT/model.safetensors
+  ce_step $FINAL $PSEUDO "$DEPTHS" --pseudo $PSEUDO
 fi
 asked fuse && fuse final$SFX $FINAL --hub $HUB --primary $PRIMARY
+
+# ---- best version: review-to-review bi-encoder -> the full two-case rule on the final scores -> <id>_best.csv
+if todo rm $RM_EMB; then
+  RMA="--data_dir $DATA_DIR --name $RM --emb $RM_EMB"
+  if [ -z "$FORCE" ] && [ -f outputs/ckpt/$RM/train_done.json ]; then
+    echo "training of $RM already finished (outputs/ckpt/$RM/train_done.json) -> only its vectors are written"
+    step $RM "$PY" src/review_match.py $RMA --encode_only
+  else
+    step $RM "$PY" src/review_match.py $RMA --init $RM_INIT --epochs 3 --grad_ckpt
+  fi
+  [ -n "$DRY_RUN" ] || grep -E "^\[held-out\]|^encoded|^review-set" outputs/logs/$RM.log
+fi
+if asked fuse; then
+  if [ -f $RM_EMB ] || [ -n "$DRY_RUN" ]; then
+    fuse best$SFX $FINAL $BEST --dense $RM_EMB --hub ${PRIMARY/none/} --primary $PRIMARY
+  else
+    echo "skip best: $RM_EMB is missing (run the step rm first)"
+  fi
+fi
+
+# ---- moving to another machine (only when asked for)
+if asked pack || asked pack_full; then
+  FULL=""; asked pack_full && FULL="--full"
+  step pack_state "$PY" src/pack_state.py pack $FULL --out ${PACK_OUT:-outputs/state$SFX.zip} \
+       --names $BI $HYB $TEACHER $FINAL $RM dapt_bert clean$SFX teacher$SFX final$SFX best$SFX
+  [ -n "$DRY_RUN" ] || head -1 outputs/logs/pack_state.log
+fi
 echo "$(date '+%m-%d %H:%M:%S') all done"
