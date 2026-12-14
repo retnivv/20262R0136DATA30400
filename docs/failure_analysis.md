@@ -59,6 +59,12 @@
 | F46 | val + 인기 상품 억제 숫자 (평가 방법의 치우침) | 0.8370으로 보고한 값이 깨끗하게 재면 0.7865. val 쪽 억제 효과는 0 | 확인 | 3 Results (val 표 작성 기준), 분석 사례 |
 | F47 | 하이브리드 점수를 더하는 방식 8가지 | 억제 전 val 0.7855~0.7940 (기준 0.7910) | 확인 | 3 ablation |
 | F48 | roberta-base CE (앙상블 짝 후보) | 학습 loss가 2,000 step 내내 찍기 수준(2.08), CE 혼자 0.2865 | 일부 확인 | 3 ablation (모델 선택) |
+| F49 | 수업의 aspect-enhanced 검색(구절 옮겨 주기) | CE + 하이브리드 +0.2~1.4, train 상품을 뺀 순위에서는 0.8100~0.8205 (기준 0.8170) | 일부 확인 | 3 ablation (category·aspect 정보) |
+| F50 | 상품 그래프로 점수 고치기 (퍼뜨리기, 학습한 GNN, category 연결) | val +0.15~+1.55, Kaggle +0.11 / −0.13 / −0.12. 균형을 고정하면 val +0.25~0.35 | 확인 (원인 일부 추정) | 3 ablation / 분석 사례 (val의 한계) |
+| F51 | aspect를 함께 맞히는 bi-encoder (multi-task) | 하이브리드 R@100 0.9160 → 0.9130 (비중 0.1), 0.9110 (비중 0.5); dense R@10 −1.1 / −3.7 | 확인 (원인 일부 추정) | 3 ablation (category·aspect 정보) |
+| F52 | category로 이은 상품 그래프 위의 GNN (수업 15의 Pinterest 방식) | 후보 그래프 0.8170 → 0.8155, catalog 전체 그래프의 하이브리드 R@100 0.9380 → 최고 0.9425 (train 아닌 상품끼리는 0.9705 → 0.9690) | 확인 (원인 일부 추정) | 3 ablation (category·그래프 정보) |
+| F53 | CE 위에 후보끼리 보는 attention 층을 얹어 함께 학습 (GNN + CE 한 모델) | CE + 하이브리드 0.7015 → 0.6985 (−0.30 [−1.25, +0.65]); CE 단독 0.6670 → 0.6670 | 확인 (원인 일부 추정) | 3 ablation (그래프 정보) |
+| F54 | MS MARCO reranker(MiniLM-L12-v2, electra-base)에서 시작한 CE | CE + 하이브리드 0.7015 → 0.6955 / 0.7070; 기준과 앙상블 +0.50 / +0.85 (통과 기준 +1.0) | 확인 (원인 추정) | 3 ablation (모델 선택) |
 
 ---
 
@@ -513,6 +519,125 @@
 - 하지 않은 것: 쉬운 오답(무작위 상품)으로 먼저 학습시키는 단계, 훨씬 긴 학습. 둘 다 새 코드와 GPU 몇 시간이 들고 이득이 불확실하다.
 - 결정(제안): 다른 backbone은 접는다. bert-base를 유지한다.
 - 보고서: "RoBERTa-base and DeBERTa-v3-base did not start learning under our listwise recipe with hard negatives (loss at ln 8 for 2,000 and 500 steps), while BERT, whose pooler was pretrained on next-sentence prediction, started within 200 steps; we kept BERT."
+
+### F49. 수업의 aspect-enhanced 검색(MADR, TaxoIndex)을 옮겨 보기 — 최종 순위에는 이득 없음 (2026-12-13 18시 08분, 노트북 CPU)
+
+- 하려던 것: 수업자료 "Search 3" 끝의 방법을 우리 과제에 적용한다. 그 방법은 문서에 aspect(category, brand, 핵심 주제, 대표 구절)를 붙이고, 검색 모델이 아무 글에서나 그 aspect를 맞히도록 함께 학습시킨다(multi-task learning). query의 aspect는 "정답 문서의 aspect"를 라벨로 쓴다.
+- 우리 데이터에서 aspect가 될 수 있는 것:
+  - category: train 상품 20,000개에만 있다. 이미 쟀다(F5). 리뷰로 예측한 leaf는 +0.0, **정답 leaf를 알려줘도** 하이브리드 +1.25, 최종 +0.3이다. 틀린 상위 후보의 66.7%가 이미 정답과 같은 leaf다.
+  - brand(store): 50,000개 상품에 23,549가지라서 분류 문제로 만들 수 없다. 리뷰에 store 이름이 나오는 query는 18%다.
+  - 숫자·색·재질 같은 속성: 이미 쟀다(F11). +0.1~0.3, 잡음 수준이다.
+  - 대표 구절(TaxoIndex의 indicative phrase): 이번에 쟀다.
+- 한 일(`src/probes/aspect_bridge_probe.py`): 신경망 학습 없이 "라벨 옮겨 주기"로 구절 예측을 흉내 냈다. 상품의 구절 = title + store + features의 TF-IDF 1~2단어 묶음. query의 예측 구절 = 리뷰가 비슷한 train query들의 정답 상품 구절을 가중 평균한 것. 후보 점수 = 두 벡터의 내적. 16가지 설정.
+- 결과(확인, val 2,000개, 억제 없음):
+  - 혼자 쓰면 R@10 0.08~0.23, R@100 0.52~0.70이다. 하이브리드(0.6640)에 한참 못 미친다.
+  - 하이브리드에 더하면 0.6600~0.6680(기준 0.6640). 변화 없다.
+  - CE + 하이브리드에 더하면 0.7365~0.7485(기준 0.7345, 최대 +1.4). 단 "이웃의 정답 상품 자신"을 뺀 형태에서만 나온다.
+  - train 상품을 뺀 순위에 더하면 0.8100~0.8205(기준 0.8170). 변화 없다(val 잡음 약 1%p 안).
+  - 하이브리드 top-100이 놓친 129개 query 중 26~40%는 이 점수의 top-100에 정답이 있다.
+- 원인(일부 확인): +1.4는 "비슷한 리뷰를 가진 train 상품 자신"이 점수를 못 받게 한 데서 나온다. 즉 train 후보를 내리는 효과다. train 상품을 뺀 순위에서 이득이 사라지는 것이 그 근거다. 두 경우 규칙이 이미 이 일을 하고 있으므로 최종 순위에 더할 것이 없다.
+- 원인(추정): 리뷰 5개에는 category와 대략의 상품 종류가 이미 충분히 드러나 있다. 부족한 것은 같은 종류 안에서 변형(크기, 모델)을 가르는 정보인데, 주제·구절 수준의 aspect는 그보다 굵다. TaxoIndex가 겨냥한 "짧고 전문 용어가 다른 학술 query"와 상황이 반대다.
+- 하지 않은 것: 두 경우 규칙 + gate 전체 안에서의 측정, test 파일, aspect 분류 head를 단 bi-encoder를 실제로 학습(GPU 몇 시간). 1차 검색 쪽 상한이 +0.3~0.6이라(F45) 학습해도 기대 이득이 그 안에 갇힌다.
+- 결정(제안): 접는다. GPU 시간을 쓰지 않는다.
+- 보고서: "Aspect-enhanced retrieval as covered in class (category, phrase aspects): the true leaf category of the answer adds only +0.3 to the final ranking, and transferred indicative phrases add nothing once train items are handled by the two-case rule; the remaining errors are between variants inside one category."
+
+### F50. 상품 그래프로 점수 고치기(학습 없는 퍼뜨리기, 학습한 GNN, category 연결) — val에서는 오르지만 Kaggle에서는 그대로 (2026-12-13 22시 25분, CPU)
+
+- 하려던 것: 수업의 GNN 아이디어를 넣을 자리를 찾는다(사용자 질문). 후보 100개를 노드로, 글이 비슷한 상품끼리를 연결로 두고 이웃의 점수로 자기 점수를 고친다.
+- 한 일 세 가지:
+  - 학습 없는 형태: meta + b·(이웃 20개 점수의 유사도 가중 평균). GNN 한 층에서 학습 가중치를 뺀 것이다.
+  - 학습한 GNN: attention 2층. CE가 보지 않은 val query 1,660개로 5등분 교차 학습했다.
+  - 연결 종류 바꾸기: 같은 store, 같은 (예측) leaf category, 같은 3단계 상위, 글 이웃을 leaf 안팎으로 나누기.
+- 결과(확인, val, 억제 없음):
+  - "train 상품을 뺀 순위"(0.8170)에서 학습 없는 형태 +1.20 [+0.40, +2.00], 학습한 GNN +0.55 [−0.35, +1.45], 그래프 없는 같은 신경망 +0.00.
+  - 같은 store 연결 0, category 연결 −0.4~0. 글 이웃을 같은 leaf 안으로 제한하면 +0.75로, 제한하지 않은 것보다 낮다.
+  - `m5a` 전체 과정 안에서 학습 없는 형태는 12개 설정 모두 +0.15~+1.00이었다.
+- 결과(확인, Kaggle): `m12d` 0.87037 (+0.11), `m12e` 0.86796 (−0.13), `m12l` 0.86806 (−0.12). `m5a` 0.86927과 차이가 없다.
+- 원인(확인): val 이득의 큰 부분이 "순위가 좋아져서"가 아니라 "train 상품이 top-10에서 밀려나서"였다.
+  - 학습한 GNN의 보정값을 평균 0으로 맞춰 넣으면 +1.55인데, 이때 query별 p가 0.242 → 0.160으로 내려가고 top-10의 train 상품이 2.28 → 1.93개로 준다.
+  - 두 목록의 균형을 그대로 둔 채 순서만 바꾸면 +0.25~+0.35 [−0.7, +1.25]로 줄어든다.
+  - 순위 이득이 0인 "그래프 없는 신경망"도 같은 경로로 +0.55가 나온다.
+  - val에는 정답이 train 상품인 query가 없어서, train 상품을 밀어내는 변화는 val에서 항상 이득으로 보인다(F46과 같은 함정).
+- 원인(추정): 남은 순수한 순위 이득(+0.3~0.6)은 인기 상품 억제와 겹칠 수 있다. 억제 없는 쌍을 Kaggle에 내야 가를 수 있는데 내지 않았다.
+- 원인(확인, category): 한 후보는 나머지 99개 중 평균 45.9개와 leaf가 같다. category 연결은 후보 절반을 서로 잇는 것이라 구별력이 없다. 글 유사도 그래프가 category를 이미 담고 있다.
+- 학습한 GNN이 단순한 형태를 못 이긴 이유(추정): 학습 그래프가 약 1,300개뿐이다. train query는 CE가 이미 학습한 것이라 쓸 수 없고, 깨끗한 점수를 전부 얻으려면 CE를 k-fold로 다시 학습해야 한다(AWS 약 70시간, D34).
+- 결정(제안): 접는다. `m13*` 파일은 제출하지 않았다.
+- 교훈: val에서 무언가를 넣을 때는 "top-10의 train 상품 수"와 "평균 p"가 그대로인지 함께 본다. 변했다면 그 이득은 val만의 것이다.
+- 보고서: "Propagating scores over an item-similarity graph (a parameter-free GNN layer) and a GNN trained on held-out validation queries raised validation Recall@10 by up to 1.6 points, but not the leaderboard score (+0.1 / −0.1): most of the validation gain came from pushing train items out of the top ten, which validation cannot penalise because it contains no query whose answer is a train item."
+
+### F51. aspect를 함께 맞히도록 bi-encoder 학습(multi-task, 수업의 MTBERT·TaxoIndex 방식) — 이득 없음, 비중을 키우면 손해 (2026-12-13 22시 26분, 노트북)
+
+- 하려던 것: F49의 값싼 근사 대신, 수업 방법 그대로 검색 학습에 aspect 분류를 붙여 학습해 본다(사용자 요청).
+- 한 일: bi-encoder 파일럿(`bi_chunks_c510`, train 4,000개, 3 epoch)에 head 두 개를 붙였다. 주제 head는 taxonomy 노드 687개, 구절 head는 상품 대표 구절(어휘 30,000개, 상품당 15개)을 맞힌다. query의 라벨은 정답 상품의 aspect다. 통과 기준은 실행 전에 "하이브리드 R@100 0.9260 이상"으로 정했다.
+- 결과(확인, val):
+  - 비중 0.1: dense R@10 0.4255 → 0.4145, 하이브리드 R@10 / R@100 0.6145 / 0.9160 → 0.6030 / 0.9130. 파일럿 잡음(약 1%p) 안에서 이득 없음.
+  - 비중 0.5: dense R@10 0.3885(−3.7), 하이브리드 0.5880 / 0.9110. 손해.
+  - 예측한 구절로 만든 두 번째 점수는 혼자 R@10 0.049이고, 하이브리드에 더하면 내려가기만 한다.
+- 원인(확인): head는 학습됐다. 리뷰에서 leaf category를 54~57% 맞히고, 정답 상품 구절의 24%를 상위 20개 안에 예측한다. 그런데 예측하는 구절이 "mug, coffee mug, ceramic", "pasta, pot, strainer", "opener, bottle opener"처럼 **상품 종류**다. 종류는 검색이 이미 찾는다. 어느 머그인지는 말해 주지 않는다.
+- 원인(추정): 비중을 키우면 벡터가 "종류를 가르는 방향"으로 쏠려서 같은 종류 안의 구별이 오히려 흐려진다. F5(정답 category를 줘도 +0.3), F49, F50의 category 연결과 같은 이유다.
+- 하지 않은 것: 주제 head만 / 구절 head만 따로, 전체 크기(18,000개) 학습, TaxoIndex의 backbone 고정 + 추가 모듈 구조 그대로.
+- 결정(제안): 접는다.
+- 보고서: "Training the bi-encoder to also predict the item's taxonomy nodes and indicative phrases (multi-aspect retrieval, TaxoIndex) did not improve retrieval at pilot scale (hybrid R@100 0.916 → 0.913) and hurt with a larger weight: the heads learn the product type (e.g. 'mug, coffee mug, ceramic'), which the retriever already finds, not the specific product."
+
+### F52. category로 이은 상품 그래프 위에서 GNN 학습(수업 15의 Pinterest·PinSage 방식) — 이득 없음 (2026-12-14 01시 59분, 노트북)
+
+- 하려던 것: 같은 category의 상품을 서로 이어진 것으로 보고 GNN을 학습한다(사용자 질문). F50에서는 category 연결을 학습 없이만, 학습한 GNN을 글 유사도 연결로만 해 봐서 이 조합이 비어 있었다.
+- 한 일 1, 후보 그래프(`src/probes/gnn_category_probe.py`): F50의 학습 GNN(후보 100개 중 train 아닌 것, val 1,660개로 5-fold 교차 학습)에 "같은 leaf" 연결을 넣었다.
+- 한 일 2, Pinterest 방식(`src/probes/pinsage_category_probe.py`): 상품 = pin, category = board. 고정한 bi-encoder 벡터 위에 층 하나를 두고, catalog 50,000개 전체에서 같은 leaf 평균, 같은 3단계 상위 평균, leaf 안 가까운 10개 평균을 섞는다. 학습 없는 형태와 학습한 형태(GraphSAGE 층, 차원별 가중치 층) 둘 다 쟀다. 통과 기준은 실행 전에 "하이브리드 R@100 +1.0, 그래프 없는 대조군보다 위"로 정했다.
+- 결과(확인, val):
+  - 후보 그래프: 기준 0.8170. 같은 leaf 연결 0.8155(−0.15 [−1.00, +0.70]), 글 이웃 0.8250, 글 이웃 + 같은 leaf 0.8245(글 이웃 대비 −0.05). 정답 상품에 진짜 leaf를 줘도 0.8180.
+  - catalog 전체, 학습 없음: leaf 평균을 섞으면 하이브리드 R@100 0.9380 → 0.9445(+0.65 [+0.15, +1.15]). 그런데 train 아닌 상품끼리만 순위를 매기면 0.9705 → 0.9690이다. category 평균을 빼는 쪽은 크게 손해(0.9280~0.6070).
+  - catalog 전체, 학습: 모든 설정·step 중 최고가 하이브리드 R@100 0.9425(+0.45 [−0.05, +1.00]), train 아닌 상품끼리는 0.9690. 통과 못 함.
+  - dense만 보면 조금 오른다: 차원별 가중치 층 + category 그래프가 dense R@100 0.8555 → 0.8810(그래프 없는 같은 층 0.8650). category를 안 쓰는 "가까운 10개" 그래프도 0.8750으로 비슷하다.
+- 원인(확인):
+  - 이 단계에서 GNN이 손댈 수 있는 상품(train에 없는 상품)에는 진짜 category가 없다. 상품 글로 예측한 leaf(정확도 0.7755)를 쓴다. Pinterest의 board는 글에 없는 정보지만, 여기 category 연결은 글에서 나온 정보다. category 없는 글 이웃 그래프가 같은 결과를 내는 것이 그 증거다.
+  - 전체 순위에서 보이는 +0.65는 train 상품(진짜 leaf를 가진 쪽)이 뒤로 밀려서 생긴다. val에는 train 상품이 정답인 query가 없어서 이득처럼 보인다(F46, F50과 같은 편향).
+- 원인(추정): dense 혼자서는 오르는데 하이브리드는 그대로인 것은, 이웃 평균이 보태는 "어떤 종류의 상품인가"를 BM25가 이미 주기 때문이다. Pinterest는 "같은 주제의 pin 찾기"라 이웃끼리 비슷해지는 것이 목표지만, 우리 과제는 같은 category 안에서 정확한 상품 하나를 가르는 것이라 방향이 반대다(F5: 틀린 1등의 72%가 이미 정답과 같은 leaf).
+- 중간에 고친 것: 첫 실행(학습률 1e-3, 50~200 step)은 그래프 없는 대조군부터 무너졌다(dense R@10 0.5180 → 0.1650). 정답 1,600개로 상품 쪽 층만 학습하면 "어느 상품이 정답인가"를 외운다. 학습률을 2e-4로 낮추고 이른 step과 가벼운 층을 넣어 다시 돌렸다. 첫 로그는 `outputs/ab/logs/pinsage_category_probe_lr1e-3.log`.
+- 하지 않은 것: encoder와 그래프 층을 처음부터 함께 학습(TextGNN·GraphFormers 형태), CE 위에 후보끼리 보는 attention 층을 얹어 함께 학습(HLATR 형태). 사용자가 2026-12-14에 물었고 결정 대기(D39).
+- 결정(제안): category 그래프 방향은 접는다.
+- 보고서: "A GraphSAGE layer over an item-category graph (items of one leaf as neighbours, as in PinSage) on top of the frozen bi-encoder did not improve the candidate list (hybrid R@100 0.938 → 0.943, and 0.971 → 0.969 when ranked among non-train items only). Unlike Pinterest boards, the category of an unseen item must be predicted from its own text, so the edges carry no information beyond the content; a category-free nearest-neighbour graph gives the same result."
+- 출처: `experiments.md` "A GNN over an item - category graph".
+
+### F53. CE 위에 후보끼리 보는 attention 층을 얹어 함께 학습(GNN과 CE를 한 모델로) — 이득 없음 (2026-12-14 14시 15분, 노트북)
+
+- 하려던 것: GNN과 CE를 이어 하나의 모델로 학습한다(사용자 질문, D39). F50·F52의 GNN은 val 1,660개로만 학습했다. 이번에는 train query로 BERT와 그래프 층을 처음부터 함께 학습한다.
+- 한 일(`src/probes/rerank_listattn.py`, `src/probes/listattn_local.sh`): CE의 (리뷰 묶음, 상품) 쌍마다 나오는 [CLS] 벡터를 256차원으로 줄이고, 한 query의 후보들이 서로를 보는 self-attention 층 2개를 통과시킨 값을 CE 점수에 더한다. 후보를 모두 이은 그래프 위의 GAT와 같다. 층의 출력은 0에서 시작한다. 나머지 설정은 기준 파일럿(`tta_shuf` pass 0)과 같다(train 4,000개, 2 epoch, val top-30). 통과 기준은 실행 전에 CE + 하이브리드 0.7115 이상(+1.0)으로 정했다.
+- 결과(확인, val R@10):
+  - CE + 하이브리드 0.7015 → 0.6985(−0.30 [−1.25, +0.65]). CE 단독 0.6670 → 0.6670(+0.00 [−1.15, +1.15]). 통과 못 함.
+  - 같은 모델에서 층의 항을 빼면 CE 단독 0.6605, CE + 하이브리드 0.7010이다. 층은 CE 단독에서 +0.65 [+0.05, +1.25]를 주지만, BERT 쪽 점수가 그만큼 낮아져 합은 기준과 같다.
+  - R@1은 CE + 하이브리드에서 0.3640 → 0.3740(+1.00 [−0.05, +2.05])으로 노이즈 안이다.
+- 원인(확인, `src/probes/listattn_listsize.py`로 저장한 층을 다시 적용):
+  - 층은 다른 후보를 실제로 본다. 층이 더하는 값의 query 안 표준편차가 후보 30개를 함께 넣으면 0.50, 후보를 하나씩 따로 넣으면 0.06이다.
+  - 그런데 그 값은 모델 자신의 쌍 점수를 따라간다(query 안 상관 0.87, 정답 상품에서 평균보다 +1.23). 이미 위에 있는 후보를 더 위로 미는 것이라 순위가 거의 바뀌지 않는다.
+  - 학습 때 후보 8개, 채점 때 30개라는 차이는 원인이 아니다. 8개·15개씩 나눠 넣어도 CE + 하이브리드는 0.6970~0.7020으로 같다.
+- 원인(추정): 후보 벡터에는 "이 리뷰와 이 상품이 맞는가"만 들어 있고, 경쟁 후보와 무엇이 다른지(변형·규격 차이)는 들어 있지 않다. 그래서 층이 후보끼리 비교해도 새 정보가 없다. 남은 오류는 리뷰에 그 차이가 적혀 있지 않은 경우가 많다(F5, D30).
+- 한계: 4,000 query × 2 epoch 파일럿 하나, seed 하나다. 전체 학습(18,000 query)에서는 다를 수 있지만, 층을 뺀 점수와 넣은 점수가 CE + 하이브리드에서 같다는 점은 규모와 무관한 신호로 본다(추정).
+- 실행 중 문제: 12시 20분~13시 57분에 GPU 전력이 약 42 W에서 약 19 W로 떨어져 2시간 8분이 걸렸다(예상 약 55분). 배터리 10%, 충전 3.8 W였다. 속도만 느려졌고 loss 곡선은 기준과 같다.
+- 기준 CE와 앙상블(사용자 질문, 15시 48분, `src/probes/listattn_ensemble.py`): CE + 하이브리드 0.7015 → 0.7055(+0.40 [−0.25, +1.10]). 기준 모델을 리뷰 순서만 바꿔 한 번 더 채점해 평균한 것(0.7055)과 같고, 층의 값을 뺀 같은 모델과 앙상블한 것(0.7075)보다 높지 않다. 앙상블 이득은 "모델 하나 더"에서 오고 층에서 오지 않는다(확인). 도메인 사전학습 CE와 앙상블하면 0.7110(+0.95 [+0.10, +1.80])이다.
+- 결정(제안): 접는다. 최종 후보는 `m5a` 그대로.
+- 보고서: "A self-attention layer over the candidates of a query, trained jointly with the cross-encoder (equivalent to a GAT on the complete candidate graph), did not help (pilot, val R@10 0.7015 → 0.6985). The layer does attend to the other candidates, but its output follows the pairwise score (within-query correlation 0.87) and leaves the order unchanged."
+- 출처: `experiments.md` "Cross-encoder + self-attention over the candidates".
+
+### F54. MS MARCO reranker checkpoint에서 시작한 CE(MiniLM-L12-v2, electra-base) — 통과 못 함 (2026-12-14 21시 25분, 노트북)
+
+- 하려던 것: TA가 MS MARCO를 허용했으므로(D40), 검색용으로 이미 학습된 reranker에서 CE 학습을 시작하면 더 좋은 CE나 더 좋은 앙상블 짝이 되는지 본다(D41).
+- 한 일(`src/probes/reranker_local.sh`, `src/rerank.py`는 그대로): `--init`만 `cross-encoder/ms-marco-MiniLM-L12-v2`, `cross-encoder/ms-marco-electra-base`로 바꿨다. 이미 학습된 점수층은 그대로 이어서 학습한다. 나머지는 기준 파일럿(`tta_shuf` pass 0)과 같다(train 4,000개, 2 epoch, val top-30). 통과 기준은 실행 전에 "CE + 하이브리드 0.7115 이상, 또는 기준 CE와 앙상블 +1.0 이상"으로 정했다.
+- 결과(확인, val R@10, n=2,000, `python src/probes/reranker_compare.py`):
+  - MiniLM: CE 단독 0.6670 → 0.6435(−2.35 [−4.00, −0.70]), CE + 하이브리드 0.7015 → 0.6955(−0.60 [−1.75, +0.55]). 기준과 앙상블 0.7065(+0.50 [−0.35, +1.35]).
+  - electra-base: CE 단독 0.6805(+1.35 [−0.25, +2.85]), CE + 하이브리드 0.7070(+0.55 [−0.60, +1.70]). 기준과 앙상블 0.7100(+0.85 [−0.05, +1.70]).
+  - 같은 크기의 대조 앙상블: 기준 + 도메인 사전학습 CE +0.95, 기준 + bert-large +0.75, 기준의 두 번째 리뷰 순서 +0.40. electra-base는 이들과 구별되지 않는다([기준 + electra] − [기준 + dapt] −0.10 [−1.00, +0.80]).
+  - 세 모델 앙상블(기준 + dapt + large, 0.7155)에 더하면 electra −0.70 [−1.30, −0.15], MiniLM −0.10 [−0.75, +0.55].
+- 확인된 것: 새 모델은 기준 CE와 많이 다르게 고른다(1등이 같은 query 비율 0.376, 0.401. dapt 0.535, large 0.464). 그런데도 앙상블 이득은 더 크지 않다. electra-base의 이득은 CE 단독에서만 보이고, 하이브리드 점수를 더하면 사라진다(세 모델 앙상블 위에서 CE 단독 +0.95 [+0.20, +1.70], 하이브리드 포함 −0.70).
+- 원인(추정):
+  - MS MARCO에서 배운 "질문과 문단의 관련성"은 하이브리드 점수(BM25 + bi-encoder)가 이미 주는 정보와 겹친다. 그래서 CE 단독으로는 오르고 합치면 남지 않는다.
+  - 이 파일럿의 CE + 하이브리드는 앙상블을 어떻게 짜도 0.7065~0.7155에 모인다(단일 모델은 0.6955~0.7130). 남은 오답은 같은 category 안의 변형·규격 차이(F5, F11)이고, 웹 검색 데이터로는 배우기 어려운 구분이다.
+  - MiniLM은 작아서(3,300만 parameter, 384차원) 긴 리뷰 묶음 입력을 4,000 query로 배우는 데 부족했다. 학습 loss가 끝까지 높았다(1.55. 기준 1.31~1.34, electra 1.29~1.35).
+- 가리지 못한 것: electra-base는 사전학습 방식(ELECTRA)과 MS MARCO 학습이 함께 다르다. MS MARCO 학습이 없는 `google/electra-base-discriminator` 대조군은 돌리지 않았다. 따라서 CE 단독 +1.35가 MS MARCO 덕인지 ELECTRA 덕인지 모른다.
+- 한계: 4,000 query × 2 epoch 파일럿, seed 하나, val top-30이다. 전체 학습(18,000 query, self-training 포함)에서는 차이가 더 줄어들 가능성이 높다(추정: in-domain 학습량이 많을수록 시작 모델의 영향이 작아짐).
+- 결정(제안): MS MARCO reranker는 최종 방법에 넣지 않는다. 최종 후보는 `m5a` 그대로.
+- 보고서: "Starting the cross-encoder from MS MARCO rerankers (MiniLM-L12-v2, ELECTRA-base) did not help after fusion with the first-stage score (pilot, val R@10 0.7015 → 0.6955 / 0.7070), and as ensemble partners they were not better than a second BERT cross-encoder."
+- 출처: `experiments.md` "MS MARCO reranker checkpoints as the cross-encoder start".
 
 ## 보고서 4장 case study 후보 (실제 query 예시는 나중에 뽑기)
 - **성공**: 긴 query(>700 token)에서 이어붙이기 CE는 놓치고 묶음 CE가 맞힌 사례(F14). `outputs/ab/`의 a·b 점수로 뽑을 수 있다.

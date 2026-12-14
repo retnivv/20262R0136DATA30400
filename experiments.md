@@ -99,7 +99,7 @@ Rule: pretrained models must not be fine-tuned on Amazon data (course rule; TA 2
 - `bert-base-uncased`: **used.** Model card: pretrained on BookCorpus + English Wikipedia with MLM + NSP only. No retrieval / QA training.
 - `bert-large-uncased`: **allowed, pilot only** (2026-12-12). Model card (huggingface.co/google-bert/bert-large-uncased): BookCorpus + English Wikipedia, MLM + NSP, 24 layers / 1024 hidden / 336M parameters; no downstream fine-tuning, no Amazon or MS MARCO data mentioned. Same basis as bert-base. Not in the final method (cost, see the pilot section).
 - `intfloat/e5-base-v2`: **NOT ALLOWED** (TA ruling 2026-11-13, post "Eligibility of Model: e5-base-v2"): its training data is not publicly documented. All e5 runs were dropped.
-- Checkpoints trained for retrieval / QA on MS MARCO (e.g. `intfloat/e5-base` v1, `cross-encoder/ms-marco-*`, `sentence-transformers/msmarco-*`): **not used** until the TA confirms them. Some MS MARCO web passages come from amazon.com pages (full-text search of MS MARCO v1.1 train on the HF dataset viewer: 606 of 82,326 queries have rows matching "amazon.com"), which may fall under "Amazon data as part of a mixture".
+- Checkpoints trained for retrieval / QA on MS MARCO (e.g. `intfloat/e5-base` v1, `cross-encoder/ms-marco-*`, `sentence-transformers/msmarco-*`): **not used** until the TA confirms them. Some MS MARCO web passages come from amazon.com pages (full-text search of MS MARCO v1.1 train on the HF dataset viewer: 606 of 82,326 queries have rows matching "amazon.com"), which may fall under "Amazon data as part of a mixture". Re-checked 2026-12-14 16:36 through the same search API: the search matches by token, so 606 is not an exact count (6 of the first 10 matches had no amazon.com URL). What is confirmed by reading returned rows: passages whose URL is an amazon.com product page (`/dp/`; 18 distinct product URLs in 15 queries of one result page, 2 of them marked `is_selected` = 1, i.e. positive training passages), plus amazon.com help and forum pages. No `/product-reviews/` URL was seen in the rows read (about 40). TA answer 2026-12-14 (given in person, relayed by the user, not yet in writing): the MS MARCO dataset is allowed; no MS MARCO checkpoint is used in any result so far. Since 2026-12-14 20:08 two MS MARCO rerankers were tried in a pilot only (section "MS MARCO reranker checkpoints as the cross-encoder start"); no submission uses them. `intfloat/e5-base` (v1) was tried in a bi-encoder pilot on 2026-12-14 22:17 (section "Bi-encoder started from `intfloat/e5-base` (v1)"); no submission uses it.
 - `BAAI/bge-*`: English training list not documented on the card; the BGE data release includes Amazon-Review-Zh -> avoided.
 - `mixedbread-ai/mxbai-rerank-*`, `jinaai/jina-reranker-v2-*`, `BAAI/bge-reranker-*`: training data not disclosed or same issue as bge -> avoided.
 
@@ -961,3 +961,393 @@ Question: is a base-size cross-encoder with another pretraining a useful ensembl
 - Three 400-step checks (train 1,600, 1 epoch, loss every 50 steps), all still at chance at step 400: head on the raw [CLS] state instead of the untrained pooler (`--raw_cls`, lr 2e-5) 2.075; lr 5e-5 with the pooler 2.087; both 2.122. bert-base is at 1.81 after 300 steps.
 - Same symptom as DeBERTa-v3-base (chance level for the first 500 steps, F23). The two backbones without a sentence-pair pretraining task do not start in this recipe (listwise loss over 1 positive + 7 hard negatives, 4 queries per step); bert-base and bert-large (NSP) start within 100-200 steps.
 - 20 min per epoch, val scoring 9 min, peak 78 C.
+
+## The per-query p without the assumed share (2026-12-13 15:44, CPU 12 s, `src/probes/gate_free_probe.py`, no submission yet)
+Question: the gate converts the density ratio test / val of D into a likelihood ratio with the share of memory queries in the test pool set to the catalog share (18,000 / 50,000 = 0.36). What happens without that number? m5a setting, hubness tau 2, lambda 0.5 on the test files. Val holds no memory query, so val R@10 measures the non-memory side only (a smaller p always looks better there); the other columns describe the test file against m5a.
+
+| file | p | val R@10 (non-memory, no hubness) | mean p val / test | train items in test top-10 | top-10 overlap with m5a | same rank-1 |
+|---|---|---|---|---|---|---|
+| m5a (= m11r) | gate, share 0.36 | 0.7910 | 0.242 / 0.439 | 2.29 | 10.00 | 1.000 |
+| m11a | constant 0.5 | 0.7665 | 0.500 / 0.500 | 3.19 | 8.29 | 0.742 |
+| m11b | constant 0.4 | 0.7735 | 0.400 / 0.400 | 3.05 | 8.36 | 0.763 |
+| m11c | model mass on the train candidates, no gate | 0.7685 | 0.348 / 0.443 | 2.89 | 8.78 | 0.821 |
+| m11d | evidence posterior as it is (LR = e^D) | 0.4890 | 0.881 / 0.940 | 5.63 | 6.36 | 0.688 |
+| m11e | LR = e^D / mean_val e^D (val only) | 0.8170 | 0.003 / 0.026 | 0.22 | 7.76 | 0.441 |
+| m11f | same with e^(0.5 D) | 0.8150 | 0.029 / 0.150 | 1.21 | 8.74 | 0.704 |
+| m11g | same with e^(0.25 D) | 0.7845 | 0.258 / 0.414 | 2.52 | 9.34 | 0.918 |
+| m11h / i / j / k | gate, share 0.20 / 0.30 / 0.45 / 0.55 | 0.8020 / 0.7925 / 0.7830 / 0.7805 | test 0.412 / 0.429 / 0.456 / 0.467 | 2.02 / 2.18 / 2.53 / 2.67 | 9.27 / 9.75 / 9.60 / 9.36 | 0.877 / 0.961 / 0.954 / 0.923 |
+| m11l | gate, share estimated from the two samples (0.380) | 0.7895 | 0.251 / 0.444 | 2.34 | 9.89 | 0.987 |
+
+- The share can be estimated instead of assumed: the CDF ratio test / val of D at the val 5% .. 50% points is 0.59-0.66 (median 0.62), so 1 - 0.62 = 0.38. The file is almost the same as m5a (same rank-1 for 98.7% of the queries).
+- The gate is not sensitive to the share: 0.20 .. 0.55 keeps 9.3-9.75 of 10 predictions.
+- Without the test pool there is no sample of memory queries (all 20,000 train items are different), so nothing can be fitted for the memory side. The raw evidence is far from calibrated (m11d, p near 0.9 for val queries that hold no memory answer; the text terms are z-scores, not likelihood ratios). Normalising on val alone (E_null[LR] = 1) leaves one free exponent that val cannot pick (m11e-g).
+- What remains without any use of the test pool is no gate at all (m11a-c). The non-memory side loses 1.8-2.5 points on val; the memory side gets more places (2.9-3.2 train items in the top-10 against 2.3). Earlier Kaggle pair for the same step: 0.84953 without the gate, 0.85356 / 0.85627 with it (m2c -> m2d / m2e).
+
+### Kaggle: m5a without the gate (submitted 2026-12-13 15:48 KST, user approved)
+
+| file | p | Kaggle | change from m5a |
+|---|---|---|---|
+| m5a | gate (density ratio test / val, share 0.36) | 0.86927 | |
+| m11c | model mass on the train candidates, no gate | 0.86343 | -0.58 |
+| m11b | constant 0.4 (catalog share), no gate | 0.86030 | -0.90 |
+
+- The gate is worth +0.6 to +0.9 in the final setting (it was +0.40 / +0.67 at the m2 stage). m11c uses no test query other than the one being ranked, apart from the hubness step.
+
+## Aspect-enhanced retrieval, phrase transfer check (2026-12-13 18:08 KST, laptop CPU, 288 s)
+
+Script: `src/probes/aspect_bridge_probe.py`. Lecture "Search 3" (Multi-Aspect Dense Retrieval, KDD 2022; TaxoIndex, EMNLP 2024). The topic part was measured before (F5: predicted leaf category +0.0, true leaf +1.25 on the hybrid, +0.3 on the final). This is the phrase part in label-transfer form, no network trained: item phrases = TF-IDF 1-2 grams of title + store + features (50,000 x 400,000, 154 terms per item); predicted phrases of a query = softmax-weighted sum of the phrase vectors of the gold items of its nearest train queries; aspect score = dot product with a candidate. Val 2,000 against the 18,000 train-split pairs, no hubness. "self" lets a train candidate that is a neighbour's gold item count its own vector; "no self" removes that term. 16 settings: neighbours by review BM25 or BM25 + review bi-encoder, k 5 / 20 / 100, T 1 / 3.
+
+| measure | base | with the aspect score (range over the settings) |
+|---|---|---|
+| aspect score alone, R@10 / R@100 | | 0.08-0.23 / 0.52-0.70 (best 0.2290 / 0.6935: BM25 + dense, k 20, T 1, no self) |
+| same, non-train items only | | 0.22-0.31 / 0.73-0.82 |
+| gold in its top-100 for the 129 queries the hybrid top-100 misses | | 26-40% |
+| hybrid + a z(aspect), held-out a | 0.6640 | 0.6600-0.6680 |
+| CE + hybrid + a z(aspect), "self" | 0.7345 | 0.7325-0.7345 |
+| CE + hybrid + a z(aspect), "no self" | 0.7345 | 0.7365-0.7485 (best: BM25 + dense, k 20, T 1, a 0.5) |
+| ranking without train items (+ catalog prior) + a z(aspect) | 0.8170 | 0.8100-0.8205 (in-sample best 0.8250) |
+
+- The +0.2 to +1.4 on "CE + hybrid" appears only in the "no self" form and is gone once train items are removed from the ranking (-0.7 to +0.35, inside the val noise of about 1 point). So the score mostly pushes train candidates down, which the two-case rule already does; it adds no fine-grained matching.
+- Not run: the score inside the full two-case + gate pipeline, the test file, a multi-task bi-encoder with aspect heads (GPU). No submission.
+
+## Domain-adaptive pretraining of bert-base-uncased, pilot (2026-12-13 16:59-18:32, laptop RTX 4060, `src/probes/dapt_local.sh`)
+
+Step 1 (`src/probes/dapt_pretrain.py`, 40.8 min): BertForPreTraining from bert-base-uncased, masked language modelling (15%) + a same-source pair task on the provided text only. Pairs: catalog (title + store vs features + description of the same / another item) and review sets of train + test (one review vs another review of the same / another set), 2 pairs per set, 129,716 pairs, 1 epoch = 4,053 steps, batch 32, max length 256, lr 5e-5. MLM loss 2.94 -> 2.01, pair accuracy 0.79 -> 0.93 (step 100 -> 4,053). No label is used; encoder + pooler saved to `outputs/ab/dapt_bert`.
+
+Step 2 (51 min): the bert-base cross-encoder pilot `tta_shuf` (pass 0) with `--init` changed and nothing else (hybrid_c510, chunks <= 320, hn3f, review shuffle, first 4,000 train queries, 2 epochs, val top-30). Pass mark set before the run: CE + hybrid >= 0.7115.
+
+| model | CE alone R@10 | CE + hybrid R@10 (w=1) | R@1 (w=1) | train loss ep 1 / 2 |
+|---|---|---|---|---|
+| bert-base-uncased (`tta_shuf`, pass 0) | 0.6670 | 0.7015 | 0.3640 | 1.66 / 1.34 |
+| + domain-adaptive pretraining (`dapt_ce`) | 0.6880 | 0.7130 | 0.3825 | 1.48 / 1.13 |
+| difference, paired bootstrap 95% | +2.15 [+0.70, +3.55] | +1.15 [+0.10, +2.20] | +1.85 [+0.70, +3.00] | |
+| bert-large-uncased (`large_hn3f_shuf2`), for reference | 0.6890 | 0.7105 | 0.3705 | 1.56 / 1.23 |
+
+- Passed, narrowly. Same size of gain as bert-large (dapt - large: -0.20 [-1.65, +1.15] alone, +0.25 [-0.80, +1.25] with the hybrid) at the cost of bert-base.
+- Hybrid weight 0.25 / 0.5 / 0.75 / 1.0 / 1.5 / 2.0: base 0.6890 / 0.7005 / 0.7030 / 0.7015 / 0.7045 / 0.6975, dapt 0.7000 / 0.7110 / 0.7130 / 0.7130 / 0.7090 / 0.7095. Best against best (base at w 1.25: 0.7055): +0.75 [-0.35, +1.80], interval includes 0.
+- With the hybrid, 68 queries gained and 45 lost. By query length (CE + hybrid, base -> dapt): < 150 words 0.6547 -> 0.6323 (n 223), 150-250: 0.6684 -> 0.7005, 250-400: 0.6822 -> 0.6822, >= 400: 0.7645 -> 0.7802.
+- Ensembles with the hybrid: base + dapt 0.7115 (no better than dapt alone), dapt + large 0.7170 (+1.55 [+0.55, +2.55] over base).
+- Not measured: full-size training (18,000 + pseudo labels, 3 epochs), the two-case rule and the test file. Earlier pilot gains shrank at full size (old concat CE next to the full teacher: +0.5 to +1.0 -> inside the noise). Peak GPU temperature 76 C.
+
+## Score propagation over an item graph (a GNN layer without learned weights), CPU (2026-12-13 21:48 KST)
+
+User question: is there room for a GNN. Edges the data offers: text similarity between items and same store. There are no interaction edges (every train item has exactly one query; 30,000 catalog items have no labelled edge). Scripts: `src/probes/graph_smooth_probe.py` (val, three bases, 25 s), `src/probes/graph_final_probe.py` (inside the full m5a pipeline, val + test files, 81 s).
+
+meta' = meta + b A meta. A averages over the k nearest of the 100 candidates by TF-IDF cosine of title + store + features (weights = cosine, rows sum to 1). Val 2,000, no hubness; b picked on one half of val and scored on the other.
+
+| base (val R@10) | text kNN 5 | text kNN 20 | text kNN 50 | all candidates | same store |
+|---|---|---|---|---|---|
+| hybrid, 0.6640 (1 hop / 2 hops) | 0.6715 / 0.6700 | 0.6730 / 0.6715 | 0.6710 / 0.6745 | 0.6740 / 0.6750 | 0.6635 / 0.6610 |
+| CE + hybrid, 0.7345 | 0.7345 / 0.7355 | 0.7425 / 0.7375 | 0.7390 / 0.7395 | 0.7340 / 0.7345 | 0.7305 / 0.7320 |
+| no train items + catalog prior, 0.8170 | 0.8245 / 0.8240 | 0.8290 / 0.8280 | 0.8220 / 0.8275 | 0.8225 / 0.8205 | 0.8170 / 0.8165 |
+
+- Smoothing over text neighbours helps a little on every base (hybrid +0.6 to +1.1, no-train +0.35 to +1.2; best single: kNN 20, 1 hop, b 1.0: +1.20 [+0.40, +2.00]). The opposite sign (a candidate must beat its neighbourhood, b < 0) loses 0.5-2 points everywhere. Same-store edges add nothing.
+
+Inside the full pipeline (two-case rule, gate, t refitted; reference reproduces m5a byte for byte). Val = non-memory side, no hubness; test files with hubness tau 2, lam 0.5, compared with m5a:
+
+| file | k, edges, b | val R@10 | change, paired bootstrap 95% | train items in test top-10 | overlap /10 | same rank-1 |
+|---|---|---|---|---|---|---|
+| m12r (= m5a) | none | 0.7910 | | 2.29 | 10.00 | 1.000 |
+| m12a / b / c | 20, side, 0.5 / 1.0 / 1.5 | 0.7955 / 0.7970 / 0.7965 | +0.45 [+0.00, +0.90] / +0.60 [-0.05, +1.30] / +0.55 [-0.25, +1.30] | 2.25 / 2.30 / 2.24 | 9.35 / 8.90 / 8.52 | 0.945 / 0.902 / 0.864 |
+| m12d / e / f | 20, all, 0.5 / 1.0 / 1.5 | 0.7975 / 0.8010 / 0.7975 | +0.65 [+0.15, +1.15] / +1.00 [+0.25, +1.70] / +0.65 [-0.20, +1.55] | 2.24 / 2.16 / 2.12 | 9.26 / 8.77 / 8.39 | 0.946 / 0.909 / 0.877 |
+| m12g / h / i | 50, side, 0.5 / 1.0 / 1.5 | 0.7955 / 0.7925 / 0.7925 | +0.45 [+0.05, +0.85] / +0.15 [-0.40, +0.75] / +0.15 [-0.45, +0.80] | 2.26 / 2.31 / 2.29 | 9.55 / 9.23 / 8.96 | 0.957 / 0.927 / 0.904 |
+| m12j / k / l | 50, all, 0.5 / 1.0 / 1.5 | 0.7960 / 0.7990 / 0.8010 | +0.50 [+0.15, +0.90] / +0.80 [+0.30, +1.35] / +1.00 [+0.35, +1.70] | 2.23 / 2.21 / 2.15 | 9.49 / 9.15 / 8.89 | 0.961 / 0.936 / 0.916 |
+
+("side" = edges only inside the train candidates or inside the non-train candidates; "all" = between any two candidates.)
+- All 12 settings are above m5a on val (+0.15 to +1.00); 12 settings were tried, so the best is optimistic. Not measured: the memory side and the interaction with hubness reduction (val cannot, F46). No submission yet.
+
+### Kaggle: m5a + score propagation over the item graph (submitted 2026-12-13 21:52 KST, user approved)
+
+| file | k, edges, b | val R@10 (non-memory, no hub) | Kaggle | change from m5a |
+|---|---|---|---|---|
+| m5a | none | 0.7910 | 0.86927 | |
+| m12d | 20, all, 0.5 | 0.7975 (+0.65) | 0.87037 | +0.11 |
+| m12e | 20, all, 1.0 | 0.8010 (+1.00) | 0.86796 | -0.13 |
+| m12l | 50, all, 1.5 | 0.8010 (+1.00) | 0.86806 | -0.12 |
+
+- The val gain did not carry over: all three are within the noise of the public score, and the two with the larger val gain are slightly below. Not yet separated: overlap with hubness reduction, a loss on the memory side, or a val gain that was selection noise.
+
+### Category edges in the item graph (2026-12-13 22:23 KST, user question; `src/probes/graph_smooth_probe.py`, CPU 2 min)
+
+Only the 20,000 train items have a category, so every other item gets the leaf predicted from its text (TF-IDF + logistic classifier trained on the train-split items, as `src/category_signal.py`; 0.7755 right on the val gold items, which it never saw). Train-split items keep the true leaf. Same propagation as above, b held out; a candidate shares its (predicted) leaf with 45.9 of the other 99 candidates and its level-3 parent with 63.8.
+
+| edges | hybrid (0.6640), 1 hop / 2 hops | CE + hybrid (0.7345) | no train items + catalog prior (0.8170) |
+|---|---|---|---|
+| text kNN 20 (reference) | 0.6730 / 0.6715 | 0.7425 / 0.7375 | 0.8290 / 0.8280 |
+| same leaf | 0.6640 / 0.6640 | 0.7315 / 0.7345 | 0.8130 / 0.8130 |
+| same level-3 parent | 0.6630 / 0.6620 | 0.7330 / 0.7320 | 0.8150 / 0.8150 |
+| agreement of the leaf distributions | 0.6630 / 0.6635 | 0.7345 / 0.7335 | 0.8155 / 0.8150 |
+| text kNN 20 inside the same leaf | 0.6670 / 0.6700 | 0.7320 / 0.7345 | 0.8245 / 0.8205 |
+| text x leaf agreement, kNN 20 | 0.6670 / 0.6635 | 0.7330 / 0.7275 | 0.8160 / 0.8165 |
+| text kNN 20 among other leaves only | 0.6635 / 0.6675 | 0.7345 / 0.7350 | 0.8155 / 0.8165 |
+
+- Category edges alone add nothing (-0.4 to 0.0): half of the candidates of a query already share one leaf, so the edge says nothing the candidate list does not.
+- The text edges that help are the ones inside a leaf (+0.75 on the no-train ranking; text neighbours in other leaves: -0.15), and the category filter does not improve on plain text kNN (+1.20). The text graph already contains the category and is finer.
+
+### A trained GNN over the candidate graph, cross-fitted on val (2026-12-13 22:25 KST, user question; CPU 14 min)
+
+Scripts: `src/probes/gnn_rerank_probe.py` (training, test scoring, files m13a-d), `src/probes/gnn_pipeline_check.py` (where the gain comes from, files m13e-h). Training data: the 1,660 val queries without a pseudo label (the cross-encoder never saw them), 5 folds, 3 seeds; every clean query is scored by models that did not train on it, the 340 others and the test queries by all 15. Graph: the non-train candidates of a query, edges to the 20 nearest by TF-IDF cosine. 2 attention layers, 16 dims, output = a correction added to meta (starts at 0). "MLP" = the same network without the neighbour sum.
+
+Ranking without train items + catalog prior (val R@10, base 0.8170):
+
+| model | all 2,000 | clean 1,660 (base 0.7831) |
+|---|---|---|
+| trained MLP, no graph | 0.8170 (+0.00 [-0.75, +0.80]) | 0.7837 (+0.06 [-0.84, +0.96]) |
+| trained GNN | 0.8225 (+0.55 [-0.35, +1.45]) | 0.7898 (+0.66 [-0.42, +1.75]) |
+| propagation without training, kNN 20, b 1.0 (from above) | 0.8290 (+1.20 [+0.40, +2.00]) | |
+
+Inside the full pipeline (val = non-memory side, no hubness; base m5a 0.7910, mean p on val 0.242, train items in the val / test top-10 2.28 / 2.29):
+
+| file | correction | val R@10 | mean p val / test | train items in top-10, val / test |
+|---|---|---|---|---|
+| m13a | GNN, as trained (mean -1.90 over the non-train candidates) | 0.7835 (-0.75 [-1.70, +0.20]) | | / 2.41 |
+| m13c | GNN, centred per query | 0.8065 (+1.55 [+0.60, +2.50]) | 0.160 / 0.346 | 1.93 / 2.10 |
+| m13e | GNN, mass of the non-train list kept, t 1.2 | 0.7935 (+0.25 [-0.70, +1.15]) | 0.241 / 0.444 | 2.55 / 2.39 |
+| m13f | same, t refitted (1.3) | 0.7935 (+0.25 [-0.65, +1.15]) | 0.243 / 0.442 | 2.48 / 2.34 |
+| m13g | GNN, order only (old scores in the new order) | 0.7945 (+0.35 [-0.50, +1.25]) | 0.241 / 0.443 | 2.23 / 2.29 |
+| m13d | MLP, centred | 0.7965 (+0.55 [-0.25, +1.35]) | 0.204 / 0.408 | 1.98 / 2.17 |
+| m13h | MLP, mass kept, t 1.2 | 0.7910 (+0.00 [-0.80, +0.75]) | 0.243 / 0.442 | 2.22 / 2.26 |
+
+- The trained GNN does not beat the two-parameter propagation; the graph matters (GNN - MLP +0.55 [-0.25, +1.40]) but 1,300 training graphs are not enough to learn more than averaging.
+- The +1.55 of the centred correction is mostly a shift of the balance between the two lists, not better ranking: p falls from 0.242 to 0.160 on val and fewer train items reach the top-10. The MLP, which gains nothing in ranking, gets +0.55 the same way. With the balance held (m13e-g) the GNN gain is +0.25 to +0.35, interval around 0. Val holds no memory query, so pushing train items out always looks like a gain there (F46).
+- The same reading applies to the m12 files: m12e / m12l (val +1.00) put 2.16 / 2.15 train items into the test top-10 against 2.29, and scored -0.13 / -0.12 on Kaggle.
+- No m13 file submitted.
+
+## Aspect-enhanced bi-encoder by multi-task learning, pilot (2026-12-13 21:38-22:26, laptop RTX 4060, `src/probes/aspect_mtl_local.sh`)
+
+The trained form of the aspect idea (lecture "Search 3": MTBERT of Multi-Aspect Dense Retrieval, index learning of TaxoIndex), after the training-free check above. The bi-encoder pilot `bi_chunks_c510` (bert-base-uncased, first 4,000 train queries, 3 epochs) plus two classification heads on the pooled vector (`src/probes/aspect_mtl_finetune.py`): topic = the 687 nodes of the taxonomy (labels of the 4,000 training queries only), phrase = 15 highest TF-IDF 1-2 grams of title + store + features per item (vocabulary 30,000); label of a query = the aspects of its gold item. loss = L_rank + lam (L_topic(Q) + L_topic(D) + L_phrase(Q) + L_phrase(D)). With the heads off the script follows the baseline run (loss at step 25: 3.5369 against 3.5392). Pass mark set before the run: hybrid R@100 >= 0.9260.
+
+| run | dense R@10 / R@100 | hybrid a=0.3 R@10 / R@100 | leaf from reviews acc@1 / acc@5 | gold item's phrases in the predicted top-20 / top-100 |
+|---|---|---|---|---|
+| `bi_chunks_c510` (baseline) | 0.4255 / 0.8140 | 0.6145 / 0.9160 | | |
+| `mtl_both01` (lam 0.1) | 0.4145 / 0.8105 | 0.6030 / 0.9130 | 0.5385 / 0.7880 | 0.2397 / 0.3800 |
+| `mtl_both05` (lam 0.5) | 0.3885 / 0.8090 | 0.5880 / 0.9110 | 0.5660 / 0.8075 | 0.2451 / 0.3883 |
+
+- Not passed: no gain at lam 0.1 (inside the ~1 point noise of this pilot), a loss at lam 0.5 (dense R@10 -3.7).
+- The phrase head as a second score (mean log p of an item's phrases given the query): alone R@10 0.0490 / R@100 0.2865-0.2880; added to the hybrid it only loses (a=0.3 + 0.1 / 0.25 / 0.5 / 1.0 aspect, lam 0.1: R@10 0.5860 / 0.5330 / 0.4520 / 0.3255).
+- The heads do learn. Predicted phrases for three val queries (gold title -> top-10): "I Love Lucy Mug ..." -> mug, gifts, coffee mug, tumbler, ceramic, ceramic mug, vandor, funny, licensed; "... Pasta Pot With Strainer Insert ..." -> pasta, pot, pots, quart, spaghetti, stock, iron, cast, strainer; "Can Opener Manual ..." -> opener, bottle opener, open cans, electric opener, cans, tin. They name the product type, which the retriever already finds; they do not name the product.
+- Topic-only and phrase-only runs were not made (both together gave nothing and more weight hurt). Peak GPU temperature 79 C.
+
+## A GNN over an item - category graph (lecture 15, Pinterest example), 2026-12-14 01:05-01:59, laptop RTX 4060
+
+User question: connect the items of one category as a graph and train a GNN on it, as PinSage does with pins and boards. Two checks; both val only, nothing submitted.
+
+### Candidate-graph GNN with category edges (`src/probes/gnn_category_probe.py`, 16 min)
+
+The trained GNN of `gnn_rerank_probe.py` (nodes = the non-train candidates of a query, 5-fold cross-fit on the 1,660 clean val queries x 3 seeds, added to z(CE) + z(hybrid)), now with category edges. None of these nodes has a true category, so the leaf is predicted from the item text (TF-IDF + logistic classifier, 0.7755 right on the val gold items); a non-train candidate shares its leaf with 23.8 of the 54.7 others. R@10 of the ranking without train items + catalog time prior (base 0.8170):
+
+| edges | all 2,000 | clean 1,660 |
+|---|---|---|
+| none (MLP, 5 features) | 0.8190 (+0.20 [-0.55, +1.00]) | 0.7861 (+0.30 [-0.66, +1.27]) |
+| none (MLP + share of candidates with the node's leaf) | 0.8160 (-0.10 [-0.90, +0.70]) | 0.7831 (+0.00 [-0.96, +0.96]) |
+| text, 20 nearest (as before; on GPU here, 0.8225 on CPU) | 0.8250 (+0.80 [-0.05, +1.70]) | 0.7928 (+0.96 [-0.12, +2.05]) |
+| same predicted leaf | 0.8155 (-0.15 [-1.00, +0.70]) | 0.7831 (+0.00 [-1.08, +1.02]) |
+| text + same leaf (two relations) | 0.8245 (+0.75 [-0.20, +1.70]) | 0.7922 (+0.90 [-0.24, +2.05]) |
+| same leaf, gold item with its true leaf | 0.8180 (+0.10 [-0.75, +0.95]) | 0.7849 (+0.18 [-0.84, +1.27]) |
+| text + same leaf, gold item with its true leaf | 0.8170 (+0.00 [-0.95, +0.95]) | 0.7831 (+0.00 [-1.20, +1.14]) |
+
+- Category edges with a trained GNN: nothing. Leaf against text edges -0.95 [-1.90, +0.00]; text + leaf against text -0.05 [-0.90, +0.80]. A perfect leaf for the gold item does not change it.
+
+### PinSage form: frozen content vectors + a layer over the item - category graph of the whole catalog (`src/probes/pinsage_category_probe.py`, 31 min)
+
+Item = pin, category = board. Content vectors from the local bi-encoder `ft_bert_listwise_neg3_ep8` (frozen; 50,000 items, val and train queries, cached in `outputs/cache/pinsage_emb.npz`). Leaf of an item: true for the 18,000 train-split items, predicted for the rest (median 94 items per leaf, 728 per level-3 parent). Neighbour vectors of an item: mean of the other items of its leaf / of its level-3 parent / of its 10 nearest items inside the leaf / of its 10 nearest items in the whole catalog (no category, control). Columns R@10 / R@100; hybrid = 0.3 z(BM25) + 0.7 z(dense); "non-train only" ranks the gold item among the non-train items (val has no query whose answer is a train item, so a change that lowers train items looks like a gain in the other columns). Pass mark set before the run: hybrid R@100 +1.0 over the base and above the no-graph control.
+
+Base: dense 0.5180 / 0.8555, hybrid 0.6620 / 0.9380; non-train only dense 0.6060 / 0.9135, hybrid 0.7450 / 0.9705. The 18,000 train queries are in-sample for the encoder (dense 0.7829 / 0.9800).
+
+Part 1, no learned weight, e' = norm(e + a m), a picked on one half of val and scored on the other:
+
+| neighbours | hybrid R@100 | hybrid R@100, non-train only | dense R@10 |
+|---|---|---|---|
+| leaf | 0.9445 (+0.65 [+0.15, +1.15]) | 0.9690 (-0.15 [-0.40, +0.10]) | 0.5170 (-0.10) |
+| level-3 parent | 0.9385 (+0.05 [-0.55, +0.65]) | 0.9685 (-0.20 [-0.50, +0.10]) | 0.5180 |
+| leaf, 10 nearest | 0.9400 (+0.20 [-0.30, +0.70]) | 0.9700 (-0.05 [-0.35, +0.25]) | 0.5180 |
+| catalog, 10 nearest (no category) | 0.9435 (+0.55 [+0.00, +1.10]) | 0.9720 (+0.15 [-0.15, +0.45]) | 0.5180 |
+| leaf, val gold items with their true leaf | 0.9440 (+0.60 [+0.10, +1.10]) | 0.9695 (-0.10 [-0.35, +0.15]) | 0.5170 |
+
+- a < 0 (contrast with the category mean) loses everywhere: leaf, a = -0.25 / -0.5 / -1: hybrid R@100 0.9280 / 0.8890 / 0.6070.
+- The +0.65 of the leaf mean is not there among the non-train items (-0.15): the train items, whose leaf is true, move down, and val rewards that.
+
+Part 2, trained layer, cross-fitted on val (5 folds x 3 seeds, seed scores averaged), loss = softmax cross-entropy of q . e' / 0.05 over the catalog. "sage": e' = norm(e + U relu(V [e ; m ...])), 64 hidden units, U starts at 0, lr 2e-4. "diag": one weight per dimension and neighbour set, lr 5e-3. Checkpoints after 10 / 25 / 50 / 100 steps; the table gives the checkpoint with the best hybrid R@100 non-train only (ties: later), which favours every row equally, plus the 100-step row of the diag layer on the category graph.
+
+| layer | neighbours | step | dense | hybrid | non-train only: dense | non-train only: hybrid |
+|---|---|---|---|---|---|---|
+| base | | | 0.5180 / 0.8555 | 0.6620 / 0.9380 | 0.6060 / 0.9135 | 0.7450 / 0.9705 |
+| sage | none (MLP) | 10 | 0.5310 / 0.8630 | 0.6585 / 0.9400 | 0.6270 / 0.9180 | 0.7470 / 0.9705 |
+| sage | leaf | 10 | 0.5315 / 0.8635 | 0.6590 / 0.9395 | 0.6270 / 0.9190 | 0.7490 / 0.9705 |
+| sage | leaf + level 3 + leaf 10 nearest | 10 | 0.5340 / 0.8670 | 0.6585 / 0.9385 | 0.6295 / 0.9190 | 0.7510 / 0.9705 |
+| sage | catalog, 10 nearest | 10 | 0.5310 / 0.8625 | 0.6570 / 0.9395 | 0.6275 / 0.9190 | 0.7480 / 0.9705 |
+| sage | leaf, true leaf for the val gold items | 10 | 0.5315 / 0.8640 | 0.6590 / 0.9395 | 0.6270 / 0.9185 | 0.7480 / 0.9705 |
+| sage | none + train queries | 10 | 0.5310 / 0.8625 | 0.6595 / 0.9400 | 0.6255 / 0.9175 | 0.7475 / 0.9705 |
+| sage | leaf + level 3 + leaf 10 nearest + train queries | 10 | 0.5330 / 0.8660 | 0.6595 / 0.9385 | 0.6265 / 0.9190 | 0.7505 / 0.9710 |
+| diag | none | 10 | 0.5200 / 0.8580 | 0.6620 / 0.9385 | 0.6110 / 0.9165 | 0.7470 / 0.9705 |
+| diag | leaf + level 3 + leaf 10 nearest | 10 | 0.5240 / 0.8675 | 0.6610 / 0.9415 | 0.6180 / 0.9220 | 0.7480 / 0.9705 |
+| diag | leaf + level 3 + leaf 10 nearest | 100 | 0.5335 / 0.8810 | 0.6635 / 0.9425 | 0.6335 / 0.9330 | 0.7500 / 0.9690 |
+| diag | catalog, 10 nearest | 100 | 0.5260 / 0.8750 | 0.6645 / 0.9410 | 0.6300 / 0.9325 | 0.7475 / 0.9705 |
+| diag | none + train queries | 10 | 0.5205 / 0.8590 | 0.6630 / 0.9385 | 0.6115 / 0.9170 | 0.7470 / 0.9705 |
+| diag | leaf + level 3 + leaf 10 nearest + train queries | 10 | 0.5230 / 0.8655 | 0.6620 / 0.9400 | 0.6180 / 0.9205 | 0.7475 / 0.9705 |
+
+- Not passed. Best hybrid R@100 over all rows and steps 0.9425 (+0.45 [-0.05, +1.00]), and among the non-train items it is 0.9690 (-0.15): no setting moves the candidate list.
+- Longer training of "sage" raises dense recall without any graph (MLP at 50 steps: dense 0.5535 / 0.8780) while the hybrid falls (0.6530 / 0.9330; 100 steps 0.6460 / 0.9305). The graph rows follow the MLP: against the MLP at the same step, non-train only, hybrid R@100 -0.05 to +0.25, dense R@10 -0.70 to +0.50.
+- "diag" with the graph helps the dense retriever alone: at 100 steps dense R@100 0.8810 against 0.8650 without graph (base 0.8555), dense R@10 non-train only +0.95 [+0.15, +1.80] against no graph. The hybrid does not move (non-train only R@100 0.9690 against 0.9700). The category-free 10 nearest items give about the same (dense R@100 0.8750, hybrid 0.9410).
+- Adding the 18,000 train queries changes nothing (they are in-sample for the frozen encoder).
+- First run (lr 1e-3, 50 / 100 / 200 steps, `outputs/ab/logs/pinsage_category_probe_lr1e-3.log`), stopped after the control: the layer without any graph went to dense R@10 0.5125 / 0.3360 / 0.1650 and hybrid R@10 0.6360 / 0.5595 / 0.4755. With 1,600 answers and every other item as a negative, a free item-side layer learns which items are answers. The smaller step and the "diag" layer were added for the second run.
+- Not done: the encoder and the graph layer trained together from the start (4,000-query pilot scale, about 1 h on the laptop). GPU 74-79 C when checked.
+
+## Cross-encoder + self-attention over the candidates (a GAT on the complete candidate graph), pilot, 2026-12-14 12:03-14:11, laptop RTX 4060
+
+- Question (user, 2026-12-14): a GNN joined to the cross-encoder as one model, trained together. `src/probes/rerank_listattn.py` is a copy of `src/rerank.py` with `--list_layers N` (0 = the same model). The [CLS] vector of every (review chunk, item) pair is projected to 256 dimensions; 2 pre-norm Transformer encoder layers (4 heads) let the candidates of one query attend to each other; a linear output, zero at the start, is added to the pair's logit before the logsumexp over chunks. BERT and the layer are trained together with the same listwise loss (layer lr 1e-4, BERT 2e-5).
+- Runner `src/probes/listattn_local.sh`; all other settings are those of the baseline pilot `tta_shuf` pass 0: train first 4,000 queries, 2 epochs, 1 gold + 7 negatives from the hybrid top-30, review chunks <= 320 tokens, val top-30 of `hybrid_c510`. Lists have 8 candidates in training and 30 at inference.
+- Pass mark, set before the run: CE + hybrid >= 0.7115 (+1.0 on the baseline; run-to-run noise at this size is about 1 point).
+- Run time 2 h 8 min instead of about 55 min: from 12:20 to 13:57 the GPU drew about 19 W instead of 42 W (battery at 10 %, charger delivering 3.8 W when checked) and a step took 4.8 s instead of 1.5 s. Speed only; the final loss is in line with the baseline (ep 2 step 1000: 1.3017 against 1.3427).
+
+val R@10 (R@1), n = 2,000, `python src/probes/listattn_compare.py listattn2`; differences with a paired bootstrap (5,000 resamples, seed 42):
+
+| scores | CE alone | CE + 0.5 z(hybrid) | CE + 1.0 z(hybrid) |
+|---|---|---|---|
+| baseline CE (`tta_shuf` pass 0) | 0.6670 (0.3250) | 0.7005 (0.3605) | 0.7015 (0.3640) |
+| CE + list layer, trained together | 0.6670 (0.3215) | 0.6985 (0.3620) | 0.6985 (0.3740) |
+| the same model without the layer's term | 0.6605 (0.3150) | 0.6955 (0.3640) | 0.7010 (0.3625) |
+
+| difference in R@10 | CE alone | CE + hybrid (w = 1) |
+|---|---|---|
+| with layer - baseline | +0.00 [-1.15, +1.15] | -0.30 [-1.25, +0.65] |
+| without term - baseline | -0.65 [-1.85, +0.55] | -0.05 [-0.90, +0.85] |
+| with layer - without term | +0.65 [+0.05, +1.25] | -0.25 [-0.80, +0.30] |
+| R@1, with layer - baseline | -0.35 [-1.65, +0.95] | +1.00 [-0.05, +2.05] |
+
+- Not passed: CE + hybrid 0.6985 against the mark 0.7115, and against the baseline -0.30 (inside noise). Best weight each: 0.7015 (w = 1) against 0.6985 (w = 0.5). Ensemble z(baseline) + z(with layer), w = 1: 0.7055, the size of a two-seed average.
+- What the layer does (`python src/probes/listattn_listsize.py listattn2`, the saved layer re-applied to the saved pair vectors on CPU):
+  - It uses the other candidates. The pooled term varies inside a query with std 0.50 when the 30 candidates are in one list and 0.06 when every candidate is alone (the base score: 0.65).
+  - The term follows the model's own score: correlation with the base score inside a query 0.87; at the gold item it is 1.23 above the query mean. The layer sharpens the ranking the pair scores already give and reorders little: with layer - without term, CE + hybrid R@10 -0.25 [-0.80, +0.30].
+  - The term is large for every candidate (mean -1.19, |term| 1.32 against a logit std of 1.02): a shift shared by a list that does not change the order.
+  - The list size is not the cause. CE alone / CE + hybrid R@10: one list of 30 0.6670 / 0.6985; every candidate alone 0.6585 / 0.6990; lists of 8 by hybrid rank 0.6530 / 0.6995, at random 0.6615 / 0.7020; lists of 15 by rank 0.6585 / 0.6970, at random 0.6705 / 0.7000. All within +-0.35 of each other on CE + hybrid.
+- Files: `outputs/ab/logs/listattn2.log`, `runner_listattn.log`, `gpu_temp_listattn.log`; `outputs/ab/cands/listattn2_val_scores.npz`, `_val_base.npy`, `_val_pairs.npz`, `_list.pt` (not in Git).
+
+Ensemble with the baseline cross-encoder (user question, 2026-12-14 15:48; `python src/probes/listattn_ensemble.py`): z(a) + z(b) per query, then + 1.0 z(hybrid). Controls of the same pilot size: the list-layer model without its term, the baseline on a second review order (no second model), the domain-pretrained pilot `dapt_ce` and the bert-large pilot `large_hn3f_shuf2`. Differences to the baseline alone (0.7015).
+
+| ensemble | CE alone R@10 | CE + hybrid R@10 (R@1) | difference |
+|---|---|---|---|
+| baseline alone | 0.6670 | 0.7015 (0.3640) | |
+| + list-layer model | 0.6735 | 0.7055 (0.3710) | +0.40 [-0.25, +1.10] |
+| + the same model without the layer's term | 0.6660 | 0.7075 (0.3670) | +0.60 [-0.10, +1.30] |
+| + baseline on a second review order | 0.6645 | 0.7055 (0.3640) | +0.40 [-0.20, +1.00] |
+| + `dapt_ce` | 0.6905 | 0.7110 (0.3820) | +0.95 [+0.10, +1.80] |
+| + bert-large | 0.6895 | 0.7090 (0.3755) | +0.75 [-0.05, +1.60] |
+| + `dapt_ce` + list-layer model | 0.6925 | 0.7105 (0.3815) | +0.90 [+0.10, +1.70] |
+| + `dapt_ce` + bert-large | 0.6975 | 0.7155 (0.3845) | +1.40 [+0.50, +2.30] |
+
+- The ensemble with the list-layer model gives +0.40, inside noise, and the same as a second review order of the baseline itself (+0.40) or the list-layer model with its term removed (+0.60). The layer's part: [with term] - [without term] -0.20 [-0.60, +0.20]; added to baseline + `dapt_ce`: -0.05 [-0.60, +0.50].
+- As a second model it is weaker than `dapt_ce`: [baseline + list layer] - [baseline + `dapt_ce`] R@10 -0.55 [-1.35, +0.25], R@1 -1.10 [-2.10, -0.10].
+
+## MS MARCO reranker checkpoints as the cross-encoder start, pilot, 2026-12-14 20:08-21:23, laptop RTX 4060 (`src/probes/reranker_local.sh`)
+
+- Question (user, D41): after the TA's oral answer that MS MARCO is allowed, does a cross-encoder that starts from an MS MARCO reranker beat or complement the bert-base cross-encoder?
+- Checkpoints (model cards read 2026-12-14): `cross-encoder/ms-marco-MiniLM-L12-v2` (card: "trained on the MS Marco Passage Ranking task", training data `sentence-transformers/msmarco`; base `microsoft/MiniLM-L12-H384-uncased`, 33M parameters, distilled from an in-house UniLM v2) and `cross-encoder/ms-marco-electra-base` (same sentence; base `google/electra-base-discriminator`, ELECTRA paper arXiv 2003.10555 section 3.1: Wikipedia + BooksCorpus, replaced token detection). Neither card names Amazon data. Pilot only; not used in any submission.
+- Setup: `src/rerank.py` unchanged, `--init <checkpoint>` (the trained scoring head is kept), otherwise the baseline pilot `tta_shuf` pass 0: first 4,000 train queries, 2 epochs, 1 gold + 7 negatives, review chunks <= 320 tokens, val top-30 of `hybrid_c510` (R@30 0.8190). Pass mark set before the run: CE + hybrid >= 0.7115 alone, or the ensemble with the baseline >= +1.0.
+- Run time: MiniLM 22 min 39 s, electra-base 52 min 21 s (GPU 65-72 W, max 78 C; no slowdown). Training loss at the end of epoch 2: baseline 1.31-1.34, electra-base 1.29-1.35, MiniLM 1.55.
+
+Single models, val n=2,000 (`python src/probes/reranker_compare.py`; paired bootstrap, 5,000 resamples, differences to the baseline in points):
+
+| model (pilot) | CE alone R@10 (R@1) | + 0.5 z(hybrid) | + 1.0 z(hybrid) R@10 (R@1) | CE alone vs baseline | CE + hybrid (w=1) vs baseline |
+|---|---|---|---|---|---|
+| baseline bert-base (`tta_shuf`) | 0.6670 (0.3250) | 0.7005 | 0.7015 (0.3640) | | |
+| `rr_minilm` (MS MARCO MiniLM-L12-v2) | 0.6435 (0.2830) | 0.6850 | 0.6955 (0.3520) | -2.35 [-4.00, -0.70] | -0.60 [-1.75, +0.55] |
+| `rr_electra` (MS MARCO electra-base) | 0.6805 (0.3050) | 0.7005 | 0.7070 (0.3710) | +1.35 [-0.25, +2.85] | +0.55 [-0.60, +1.70] |
+| control: `dapt_ce` | 0.6880 (0.3635) | 0.7110 | 0.7130 (0.3825) | | |
+| control: bert-large | 0.6890 (0.3415) | 0.7100 | 0.7105 (0.3705) | | |
+
+Ensembles (z(a) + z(b) per query, then + 1.0 z(hybrid)); difference to the baseline alone (0.7015):
+
+| ensemble | CE alone R@10 | CE + hybrid R@10 (R@1) | difference |
+|---|---|---|---|
+| baseline + `rr_minilm` | 0.6850 | 0.7065 (0.3625) | +0.50 [-0.35, +1.35] |
+| baseline + `rr_electra` | 0.6930 | 0.7100 (0.3820) | +0.85 [-0.05, +1.70] |
+| baseline + second review order (control) | 0.6645 | 0.7055 (0.3640) | +0.40 [-0.20, +1.00] |
+| baseline + `dapt_ce` (control) | 0.6905 | 0.7110 (0.3820) | +0.95 [+0.10, +1.80] |
+| baseline + bert-large (control) | 0.6895 | 0.7090 (0.3755) | +0.75 [-0.05, +1.60] |
+| baseline + `dapt_ce` + `rr_minilm` | 0.6980 | 0.7140 (0.3755) | +1.25 [+0.40, +2.15] |
+| baseline + `dapt_ce` + `rr_electra` | 0.7020 | 0.7105 (0.3875) | +0.90 [-0.05, +1.85] |
+| baseline + `dapt_ce` + bert-large (control) | 0.6975 | 0.7155 (0.3845) | +1.40 [+0.50, +2.30] |
+| baseline + `rr_minilm` + `rr_electra` | 0.6910 | 0.7100 (0.3715) | +0.85 [-0.05, +1.75] |
+| baseline + `dapt_ce` + bert-large + `rr_electra` | 0.7070 | 0.7085 (0.3890) | +0.70 [-0.20, +1.65] |
+| baseline + `dapt_ce` + bert-large + `rr_minilm` | 0.7005 | 0.7145 (0.3805) | +1.30 |
+
+- Not passed. `rr_electra` alone reaches 0.7070 (mark 0.7115) and its ensemble with the baseline +0.85 (mark +1.0, interval includes 0). `rr_minilm` is below the baseline alone.
+- As an ensemble partner the new models are not better than the controls of the same pilot size (w=1): [baseline + `rr_electra`] - [baseline + `dapt_ce`] -0.10 [-1.00, +0.80], - [baseline + bert-large] +0.10 [-0.70, +0.90]; [baseline + `rr_minilm`] - [baseline + `dapt_ce`] -0.45 [-1.35, +0.45].
+- On top of the three-model control: [+ `rr_electra`] - [baseline + `dapt_ce` + bert-large] -0.70 [-1.30, -0.15]; [+ `rr_minilm`] -0.10 [-0.75, +0.55]. Replacing the baseline by `rr_electra` in that ensemble: -0.25 [-0.90, +0.40].
+- The gain of `rr_electra` exists only before the hybrid score is added: CE alone +1.35 as a single model and +0.95 [+0.20, +1.70] on top of the three-model control, but with + 1.0 z(hybrid) every ensemble in the table above lands in 0.7065-0.7155.
+- The new models do differ from the baseline: the same rank-1 item as the baseline in 0.376 (`rr_minilm`) and 0.401 (`rr_electra`) of the queries, against 0.535 (`dapt_ce`), 0.464 (bert-large) and 0.726 (second review order).
+- Not separated: `rr_electra` differs from the baseline in both the pre-training (ELECTRA) and the MS MARCO training; no plain `google/electra-base-discriminator` control was run.
+- Files: `outputs/ab/logs/rr_minilm.log`, `rr_electra.log`, `runner_reranker.log`, `gpu_temp_reranker.log`; `outputs/ab/cands/rr_minilm_val_scores.npz`, `rr_electra_val_scores.npz` (not in Git).
+
+## Bi-encoder started from `intfloat/e5-base` (v1), pilot, 2026-12-14 22:17-23:03, laptop RTX 4060 (`src/probes/bi_e5_local.sh`)
+
+- Question (user, D41): is e5-base (v1) a better start for the bi-encoder than bert-base-uncased? Only e5-base-v2 (banned, discarded) had been tried before.
+- Checkpoint: `intfloat/e5-base` (revision b533fe46). Card: "Training Details: please refer to our paper" = E5 paper arXiv 2212.03533: start bert-base-uncased; contrastive pre-training on CCPairs (Reddit, StackExchange, Wikipedia, S2ORC, Common Crawl, news, SimpleWiki, GooAQ, WikiHow, Yahoo Answers); fine-tuning on MS MARCO passage ranking, NQ, NLI. No Amazon training source is named. Status: the TA said in person (2026-12-14, relayed by the user) that MS MARCO inside the E5 list is fine; not yet confirmed in writing for this checkpoint. Pilot only; not used in any submission.
+- Setup: `src/finetune.py` unchanged, run through `src/probes/bi_scores_finetune.py` (the same code plus the saved val score matrix). Budget of the pilot `bi_chunks_c510`: first 4,000 train queries, 3 epochs, batch 32, listwise loss with in-batch + 3 BM25 hard negatives (the same cached negatives), review chunks <= 510 tokens, item text 256 tokens, lr 2e-5. e5 gets its "query: " / "passage: " prefixes. Pass mark set before the run: hybrid R@100 >= 0.9260 (+1.0 over 0.9160) for BM25 + e5 or for BM25 + BERT + e5.
+- Run time: e5 22 min 2 s, BERT again 22 min 3 s, zero-shot 2 min 16 s. Training loss at the end of epochs 1 / 2 / 3: e5 0.93 / 0.67 / 0.54; BERT ends at 0.72.
+
+Val n=2,000, full ranking of the 50,000 items (`python src/probes/bi_e5_compare.py`; hybrid = 0.3 z(bm25) + 0.7 z(dense), the pipeline's setting, also the best a for both models):
+
+| run | dense R@1 / R@10 / R@30 / R@100 | hybrid R@1 / R@10 / R@30 / R@100 |
+|---|---|---|
+| BM25 alone | | 0.1985 / 0.4845 / 0.6715 / 0.8415 |
+| `dense_e5v1_concat`: e5-base zero-shot (5 reviews joined, 256 tokens, `src/dense.py`) | 0.1530 / 0.3970 / - / - | |
+| `bi_chunks_c510` (bert-base-uncased, 2026-12-11) | - / 0.4255 / - / 0.8140 | - / 0.6145 / - / 0.9160 |
+| `bi_bert_c510_sc` (the same run again) | 0.1575 / 0.4230 / 0.6120 / 0.8120 | 0.2655 / 0.6155 / 0.7875 / 0.9155 |
+| `bi_e5v1_c510` (intfloat/e5-base) | 0.2890 / 0.5765 / 0.7455 / 0.8985 | 0.3310 / 0.6710 / 0.8330 / 0.9320 |
+| BM25 + 0.5 e5 + 0.5 BERT (a=0.3) | 0.2825 / 0.5765 / 0.7465 / 0.9005 (dense part alone) | 0.3245 / 0.6675 / 0.8275 / 0.9335 |
+| BM25 + 0.75 e5 + 0.25 BERT (a=0.3) | 0.2985 / 0.5815 / 0.7570 / 0.9060 (dense part alone) | 0.3305 / 0.6750 / 0.8405 / 0.9340 |
+| for scale: full-train BERT `ft_bert_c510` (18,000 queries, best of 4 epochs, AWS) | - / 0.5325 / - / 0.8755 | - / 0.6640 / 0.8190 / 0.9355 |
+
+| difference e5 - BERT (same budget, points) | R@10 | R@30 | R@100 |
+|---|---|---|---|
+| dense alone | +15.35 [+13.15, +17.50] | +13.35 [+11.20, +15.45] | +8.65 [+7.10, +10.25] |
+| hybrid a=0.3 | +5.55 [+3.95, +7.15] | +4.55 [+3.20, +5.95] | +1.65 [+0.70, +2.60] |
+| BM25 + 0.5 e5 + 0.5 BERT against BM25 + BERT | +5.20 [+3.90, +6.50] | +4.00 [+2.95, +5.10] | +1.80 [+1.05, +2.55] |
+
+- Passed: BM25 + e5 hybrid R@100 0.9320 (mark 0.9260), the interval excludes 0 at every depth.
+- The second run of the BERT pilot reproduces the first within 0.25 points (0.4230 / 0.8120 against 0.4255 / 0.8140; hybrid 0.6155 / 0.9155 against 0.6145 / 0.9160): the run-to-run noise is far below the e5 gain.
+- With 4,000 training queries e5 already matches the BERT bi-encoder trained on all 18,000 in the hybrid (R@10 0.6710 against 0.6640, R@30 0.8330 against 0.8190, R@100 0.9320 against 0.9355) and is above it as a dense retriever alone (0.5765 / 0.8985 against 0.5325 / 0.8755). Different budgets, so this is a scale, not a comparison.
+- Adding the BERT bi-encoder to BM25 + e5 changes little: R@100 0.9320 -> 0.9335-0.9345, R@10 0.6710 -> 0.6675-0.6750 over the grid (best cells chosen on this val). Misses at 100 (a=0.3): BM25 + BERT 169, BM25 + e5 136, both 105, only BERT 64, only e5 31; the three-signal fusion still misses 133.
+- The gain holds for every query length (hybrid R@100 / R@10, BERT -> e5): 74-226 words 0.8855 / 0.5693 -> 0.9081 / 0.6145; 226-388 words 0.9193 / 0.6143 -> 0.9357 / 0.6577; 388+ words 0.9415 / 0.6627 -> 0.9520 / 0.7406.
+- Zero-shot e5-base (0.3970) is below tuned BM25 (0.4845) and far above zero-shot BERT (0.0200); fine-tuning on 4,000 queries adds +18 points.
+- Not measured here: the full-train e5 bi-encoder, and how much of the candidate gain survives the cross-encoder (the gain is largest at R@10 and R@30, where the cross-encoder already reorders).
+- Files: `outputs/bi/logs/bi_e5v1_c510.log`, `bi_bert_c510_sc.log`, `dense_e5v1_concat.log`, `runner_e5.log`, `gpu_temp_e5.log`; `outputs/bi/cache/bi_e5v1_c510_val_dense.npy`, `bi_bert_c510_sc_val_dense.npy` (400 MB each, not in Git).
+
+## Review-to-review encoder started from `intfloat/e5-base` (`rm_e5`), full training, 2026-12-14 23:41 - 2026-12-15 00:37, laptop RTX 4060 (`src/probes/review_match_local.sh rm_e5`)
+
+Same recipe and data as `rm_base` (18,000 train-split items, 3 epochs, chunks <= 382 tokens, batch 32, lr 2e-5, `--grad_ckpt`); only the start model differs. Both review sets get e5's "query: " prefix. Training 2,524 s, peak 4.17 GB.
+
+| held-out, part A finds part B among 2,000 items | before training | ep 1 | ep 2 | ep 3 |
+|---|---|---|---|---|
+| `rm_base` R@1 | 0.068 | 0.3675 | 0.3793 | 0.3933 |
+| `rm_e5` R@1 | 0.3383 | 0.4685 | 0.4923 | 0.4938 |
+| `rm_e5` R@10 | 0.6573 | 0.8005 | 0.8098 | 0.8123 |
+
+Label-free check of `review_dense_probe.py` (share of queries whose best review match among the train items is the rank-1 item of the model without a review term; val = chance level because no val answer is in the memory; test - val = real matches found):
+
+| scores | signal | val | test | gap, rank 1 | gap, in top-10 |
+|---|---|---|---|---|---|
+| `final_teacher` | review BM25 | 0.0310 | 0.1270 | +0.0960 | +0.1310 |
+| `final_teacher` | `rm_base` | 0.0290 | 0.1245 | +0.0955 | +0.1221 |
+| `final_teacher` | `rm_e5` | 0.0375 | 0.1529 | +0.1154 | +0.1262 |
+| `final_ce` | review BM25 | 0.0230 | 0.1286 | +0.1056 | +0.1310 |
+| `final_ce` | `rm_base` | 0.0245 | 0.1257 | +0.1012 | +0.1294 |
+| `final_ce` | `rm_e5` | 0.0335 | 0.1534 | +0.1199 | +0.1346 |
+
+- `rm_e5` finds more matches than `rm_base` at rank 1 (+2.0 / +1.9 points of the gap) and is the first review-to-review signal above review BM25 on this check.
+- The best rule (`m5a` settings) with `rm_e5` in place of `rm_base`, on the same `final_ce` scores: val R@10 0.8365 (`rm_base` 0.8370; val has no memory-side answer, so it cannot show the difference), test rank-1 is a train item 0.615 (0.613). Against the submitted `m5a` file: same rank-1 item for 94.1% of the test queries, 9.61 of 10 items shared on average. File `outputs/rm/subs/2021190616_m5a_rme5.csv`, not submitted.
+- Files: `outputs/rm/logs/rm_e5.log`, `rm_e5_probe_teacher.log`, `rm_e5_probe_final.log`, `runner_rm_e5.log`; `outputs/rm/ckpt/rm_e5`, `outputs/rm/emb_rm_e5.npz` (not in Git).
+
+## The best submission through the reproducible path, check, 2026-12-14 23:52 - 2026-12-15 00:44
+
+`m5a` (Kaggle 0.86927) was made with `src/probes/fuse_grid.py`. Its settings are now arguments of `src/final_fuse.py` (`--zd_w`, `--dense`), and the review-to-review encoder is the step `rm` of `run_final.sh` (`src/review_match.py --emb` / `--encode_only`).
+
+| check | result |
+|---|---|
+| `python src/final_fuse.py --scores final_ce --tag best --time_model mix --help_w 0.5 --len_w 0.5 --ver_w 0.5 --cat_w 1.0 --gate mass --outside 5 --zd_w 1.0 --dense outputs/rm/emb_rm_base.npz --hub 2:0.5 --primary 2:0.5` against the submitted `2021190616_m5a.csv` | identical file (`cmp`), val R@10 0.8370 |
+| `python src/review_match.py --name rm_base --encode_only --emb <file>` on the checkpoint `outputs/rm/ckpt/rm_base` against `outputs/rm/emb_rm_base.npz` (written by `review_dense_probe.py` on 2026-12-12) | all six arrays byte-identical (same laptop GPU; 376 s) |
+| tiny run (16 items, CPU, BERT and e5 start): vectors written right after training against `--encode_only` from the saved checkpoint | max difference 0.0; `retriever.json` records the prefix (`e5` / `none`) and `--encode_only` follows it |
+
+`run_final.sh` (default path) now prints, for the steps `rm fuse`, the `review_match.py` command of `rm_base` and the `final_fuse.py` call above with `--dense outputs/cands/rm_base_emb.npz` -> `2021190616_best.csv`.

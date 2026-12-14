@@ -470,9 +470,230 @@
 - 결과(F48): `roberta-base`는 학습이 시작되지 않았다(loss 2.08 유지, CE 혼자 0.2865). pooler 건너뛰기와 학습률 5e-5로도 400 step 안에 출발하지 않았다.
 - 제안(사용자 결정 전): 다른 backbone은 접고 bert-base를 유지한다. `src/rerank.py`의 `--raw_cls` 인자는 기본값이 꺼져 있어 기존 결과에 영향이 없으므로 기록용으로 남긴다.
 
+### D33. query별 p(gate)의 규칙 해석과 gate 없는 대안 — 사용자 판단 기록, 최종 선택 대기 (2026-12-13 15시 49분)
+
+- 사용자 판단: (1) p는 test 분포를 예측하는 것이 아니라 "이 query의 정답이 train 상품일지"를 부드럽게 예측하는 것이라 괜찮다고 본다. 억제는 애매하다. (2) TA가 "train 상품을 후보에서 아예 빼는 것은 자유"라고 했으니(2026-11-15), 그 부드러운 형태인 두 경우 규칙도 문제없다고 본다.
+- 작성자 의견(TA 확인 아님): (2)에 동의한다. 빼기는 p = 0이고, "train 상품도 정답일 수 있다"는 p > 0이므로, p를 어떤 값으로 두든 TA 답의 범위다. 이 답이 덮는 것은 "예측 때 train 상품을 다르게 다루는 것"이다. p를 구할 때 test 리뷰 전체를 쓰는 부분은 PDF 5쪽 문장(라벨 없는 test 리뷰로 학습)이 덮는다. 둘 다 덮지 못하는 것은 억제(TA 질문 4)뿐이다.
+- 비율 가정(0.36)을 뺄 수 있는지 확인(`src/probes/gate_free_probe.py`, experiments.md):
+  - gate 안의 비율을 0.20 ~ 0.55로 바꿔도 예측 10개 중 9.3 ~ 9.75개가 같다. 데이터에서 추정하면 0.38이고 파일이 거의 같다(1등 98.7% 일치).
+  - test 전체를 쓰지 않으면 query별 p를 배울 수 없다(train에 "정답이 train 상품인 query" 예시가 없음). 증거 점수를 그대로 확률로 쓰면 val 0.489로 무너진다.
+  - gate 없이 Kaggle: 모델 점수의 train 쪽 몫을 p로(`m11c`) 0.86343, p = 0.4 고정(`m11b`) 0.86030. `m5a` 0.86927 대비 −0.58 / −0.90%p.
+- 상태: 최종안은 `m5a` 그대로 둔다. 억제에 대한 TA 답이 "안 됨"이면 억제를 빼고, gate는 유지한다(작성자 권고, 사용자 결정 전).
+
+### D34. train 20,000개 전부로 다시 학습(+ k-fold)해서 최종 제출 — 권하지 않음, 사용자 결정 대기 (사용자 제안, 2026-12-13 15시 53분)
+
+- 제안(사용자): 방법이 정해지면 val로 떼어 둔 2,000개까지 넣어 encoder들을 처음부터 다시 학습하고, 같은 방법으로 최종 제출한다. k-fold도 쓸 수 있는지.
+- 지금 상태(확인): 18,000개로만 학습한 것은 encoder 셋(bi-encoder, cross-encoder 두 개, 리뷰↔리뷰 bi-encoder)이다. test 예측 때의 기억(train 리뷰), 시간·helpful 모델, catalog 시기 예측은 이미 20,000개 전부를 쓴다.
+- 작성자 의견:
+  - 얻는 것이 작다. 학습 데이터가 11% 늘 뿐이다. CE 파일럿(4,000개) 대 본 실행(18,000개)의 차이가 합친 val 기준 약 +2.5%p라서, 같은 비율로 보면 +0.2%p 안팎이고 Kaggle로는 +0.1%p쯤이다(추정. epoch 수와 깊이가 달라 깨끗한 비교는 아님). public 점수 오차(±0.4%p)보다 작다.
+  - 잃는 것이 크다. val 2,000개는 점수를 재는 데만 쓰는 것이 아니라 방법의 입력이다. 온도 t, 후보 밖 비율 rho, CE와 hybrid의 가중치, rerank 깊이, 그리고 query별 p의 "기억 없는 query 표본"이 모두 val에서 나온다. 전부 학습에 넣으면 이 표본이 없어져 gate를 못 쓰고(오늘 측정: −0.58 ~ −0.90%p, D33), 나머지 값은 확인 없이 옛 값을 가져다 써야 한다. 최종 파일을 로컬 점검 없이 내게 된다.
+  - k-fold(5개 모델이 서로 안 본 fold를 채점)는 이 문제를 제대로 푼다. 20,000개 전부가 "안 본 query" 표본이 되고 test는 5개 모델 평균이 된다. 그러나 CE 하나가 학습 3시간 + test 채점 약 4시간이라 CE 두 단계 × 5 fold = 약 70시간이다. 남은 AWS 시간(확인 필요, D11)으로는 불가능하다.
+  - 같은 GPU 시간이면 pseudo label 2회차가 낫다(D30의 제안, 약 9시간). 지금 방법의 확신 0.9 이상 예측이 4,403개(val에서 90.9% 정확)라서 val 2,000개를 넣는 것보다 학습 데이터가 더 많이 늘고, val은 그대로 남는다.
+- 상태: 실행하지 않았다.
+
+### D35. 보고서 초안 — 작성, 사용자 검토 전 (사용자 요청, 2026-12-13 16시 25분)
+
+- 위치: 프로젝트 폴더 최상위 `report/`(Git 저장소 밖). `report.tex`, `refs.bib`, `fig_framework.pdf`, 그림을 만드는 `make_figure.py`. 로컬에 LaTeX가 없어 컴파일은 하지 않았다(Overleaf에서 확인 필요). 쪽수는 추정 약 8쪽이다.
+- 기준: 최종 방법을 `m5a`(Kaggle 0.86927)로 두고 썼다. 억제에 대한 TA 답에 따라 표와 본문의 최종 숫자가 바뀔 수 있다.
+- 형식: 템플릿의 `anonymous`, `review`를 빼고 `nonacm`을 넣었다(ACM 저작권 문구 제거). 템플릿 그대로가 필요하면 첫 줄만 되돌리면 된다(작성자 판단, 사용자 결정 전).
+- 구성: Introduction(관찰 3개) → Method(그림 + 4단계) → Training → Results(표 3개: 필수 baseline, 최종까지의 경로, ablation + 안 된 것 5개) → Case study → Limitations.
+- val 숫자는 억제 없는 값만 썼다(D31). 두 경우 규칙 이후의 val은 "기억 없는 쪽만 잰 값"이라고 표 설명에 적었다.
+- case study는 val query만 썼다(정답을 아는 것은 val뿐): 성공 `TR18659`(굴뚝 솔, hybrid 64등 → 최종 1등), 실패 `TR16830`(종이타월 걸이, gate가 시기 우연에 속아 3등 → 11등), 실패 `TR09631`(바 스툴, 리뷰 84단어, 15등). 과제 PDF의 숨은 문장과 주제가 겹치는 사례(샤워 커튼)는 후보에 나왔지만 쓰지 않았다.
+- 사실대로 적은 것: Eq. 3의 가중치와 억제 값은 public leaderboard에서 골랐다는 것, test 리뷰를 라벨 없이 쓰는 단계 셋(pseudo label, gate, 억제), GPT-4o mini 102회(최종 방법에는 미사용).
+- 사용자가 채울 것: 이름·이메일·소속, coding assistant 사용 언급 여부(본문에 TODO 주석), 참고문헌 12개 재확인(`docs/references.md`의 주의 사항).
+
+### D36. 수업의 aspect-enhanced 검색(MADR, TaxoIndex) 적용 — 접음, 보고서에는 "해 봤지만 이득 없음"으로 인용 (사용자 질문, 2026-12-13 18시 09분)
+
+- 질문: 수업자료 끝의 aspect-enhanced 방법(TaxoIndex 등)을 우리 과제에 쓸 수 있는가.
+- 확인한 것: 수업자료("Search 3", 슬라이드 26~38)와 논문 두 편(Multi-Aspect Dense Retrieval, KDD 2022 / TaxoIndex, EMNLP 2024). 방법의 핵심은 "문서의 aspect를 맞히는 분류 과제를 검색 학습과 함께 시킨다"이다.
+- 근거 1(이전 측정, F5): aspect 중 category는 정답을 알려줘도 최종 +0.3이다.
+- 근거 2(이번 측정, F49): 대표 구절을 이웃 train query에서 옮겨 주는 방식은 train 상품을 뺀 순위에서 0.8100~0.8205(기준 0.8170)로 이득이 없다.
+- 판단(작성자): aspect 분류 head를 단 bi-encoder를 학습해도 이득은 1차 검색 상한(+0.3~0.6, F45) 안에 갇힌다. AWS 시간을 쓰지 않는다.
+- 보고서 활용: 수업에서 다룬 방법을 실제로 재 보고 왜 안 맞는지 설명했다는 점은 쓸 만하다. "What did not work"의 category 항목에 두 논문을 인용해 한두 문장으로 넣는다(참고문헌 서지는 넣기 전에 다시 확인).
+- 남은 사용자 결정: 없음(반대하면 GPU 파일럿을 할 수 있다).
+- 추가(2026-12-13 22시 26분): 사용자 요청으로 GPU 파일럿(multi-task bi-encoder)을 돌렸다. 통과 기준(하이브리드 R@100 0.9260)에 못 미쳤다(0.9130 / 0.9110, 기준 0.9160). head는 상품 종류를 배우고 검색은 그것을 이미 찾는다. 자세한 내용은 F51. 결정(제안): 접는다.
+
+### D37. 도메인 사전학습(bert-base를 제공 텍스트로 더 사전학습) 파일럿 — 통과(근소), 전체 학습 여부는 사용자 결정 대기 (2026-12-13 18시 34분)
+
+- 배경: 최신 방법 후보 중 허용 모델만으로 할 수 있는 것 1순위로 골랐고, 사용자가 파일럿을 요청했다.
+- 한 일: `bert-base-uncased`를 catalog + train·test 리뷰 텍스트로 1 epoch(40.8분) 더 사전학습했다(가려진 단어 맞히기 + 같은 출처 쌍 맞히기, 라벨 사용 없음). 그 모델로 CE 파일럿(`tta_shuf` pass 0와 설정 동일, `--init`만 변경)을 돌렸다.
+- 규칙 검토: 내려받는 checkpoint는 여전히 `bert-base-uncased` 하나다. 추가 학습은 제공 데이터만 쓴다(PDF 5쪽 "test_queries.json의 리뷰를 포함해 제공된 모든 데이터를 학습에 써도 된다"). 외부 LLM은 쓰지 않는다.
+- 결과(확인, val R@10, 같은 후보에서 paired bootstrap): CE 혼자 0.6670 → 0.6880 (+2.15 [+0.70, +3.55]). CE + 하이브리드 0.7015 → 0.7130 (+1.15 [+0.10, +2.20]). 실행 전에 정한 통과 기준(0.7115 이상)을 넘었다. bert-large와 같은 크기의 이득을 bert-base 비용으로 얻는다.
+- 걸리는 점: 가중치를 각자 가장 좋은 값으로 맞추면 +0.75 [−0.35, +1.80]로 구간이 0을 포함한다. 파일럿 이득은 전체 크기에서 줄어든 전례가 있다. 두 경우 규칙을 거친 뒤의 이득은 재지 않았다.
+- 판단(작성자, 추정): 최종 Kaggle 이득은 0 ~ +0.6%p 정도로 본다. 남은 후보 중 유일하게 파일럿에서 오차 밖 이득이 나온 것이라 한 번 해 볼 가치는 있다. 단 비용이 크다.
+- 전체 적용 방법(제안): 기존 pseudo label을 그대로 두고 최종 CE만 새 초기값에서 다시 학습한다(변경 하나). 그 뒤 CPU 결합은 `m5a`와 같은 설정으로 한다.
+  - AWS: 사전학습 약 0.5~1.5시간 + 최종 CE 약 9시간(지난 실행 실측: 학습 약 4시간 + 깊이 100 채점 약 5시간).
+  - 노트북: 최종 CE 약 12~13시간(추정: 학습 5.5시간 + 채점 7시간). AWS 시간을 쓰지 않는다.
+- 채택 시 따라오는 일: 재현 경로에 사전학습 단계 추가(`run_final.sh`, README, Drive checkpoint), 보고서 Training 절에 한 문단.
+- 사용자 결정 필요: 전체 학습을 할지, 한다면 노트북인지 AWS인지.
+
+### D38. GNN이 들어갈 여지 — 학습 없는 형태(이웃 점수 퍼뜨리기)가 val에서 작게 이김, Kaggle 확인은 사용자 승인 대기 (사용자 질문, 2026-12-13 21시 48분)
+
+- 질문: GNN이 들어갈 여지가 없는가.
+- 그래프로 쓸 수 있는 것(확인): 상품 사이의 글 유사도, 같은 store, taxonomy 트리. query–상품 연결은 train 상품마다 query가 정확히 하나라서 그래프가 되지 않는다. catalog의 30,000개 상품에는 라벨로 된 연결이 없다.
+- 한 일: GNN 한 층에서 학습되는 가중치를 뺀 형태를 CPU로 쟀다. 후보 100개 안에서 글이 비슷한 이웃 k개의 점수 평균을 자기 점수에 더한다(meta + b·A·meta).
+- 결과(확인, val, 억제 없음): 세 기준 모두에서 작게 오른다. `m5a` 전체 과정 안에 넣으면 0.7910 → 0.7925~0.8010으로 12개 설정 모두 플러스다. 가장 좋은 것은 이웃 20개, b 1.0에서 +1.00 [+0.25, +1.70]이다. 같은 store 연결은 효과가 없다. 반대 방향(이웃보다 튀는 후보 올리기)은 항상 손해다.
+- 걸리는 점: 12개 설정을 재서 고른 최고값이라 낙관적이다. val은 기억 없는 쪽만 재고, 억제와 함께 쓸 때의 효과는 val로 잴 수 없다(F46). Kaggle로만 확인된다.
+- 학습하는 GNN으로 가지 않는 이유(작성자 판단): 후보 그래프 위 GNN을 학습하려면 train query의 CE 점수가 필요한데, 그 점수는 CE가 학습한 query의 것이라 낙관적으로 치우쳐 있다. 치우치지 않은 점수는 val 2,000개뿐이라 학습 데이터가 부족하다. taxonomy 트리 위 GNN은 category 신호 상한(+0.3, F5)에 갇힌다.
+- 제출 후보(파일은 만들어 둠, 제출 전): `m12e`(이웃 20, b 1.0), `m12d`(이웃 20, b 0.5), `m12l`(이웃 50, b 1.5). 값은 public leaderboard에서 고르게 된다(보고서에 그대로 적는다).
+- 보고서 용어: "graph-based score propagation over an item similarity graph (a parameter-free GNN layer)". 학습한 GNN이라고 쓰지 않는다.
+- 추가(2026-12-13 22시 25분): Kaggle 제출 결과 `m12d` 0.87037 / `m12e` 0.86796 / `m12l` 0.86806으로 `m5a`(0.86927)와 차이가 없다. 사용자 요청으로 학습한 GNN(val 교차 학습)과 category 연결도 쟀다. 학습한 GNN은 순위 이득 +0.55(구간이 0 포함)이고, 전체 과정의 +1.55는 대부분 train 상품을 밀어낸 효과였다. category 연결은 0 이하다. 자세한 내용은 F50. 결정(제안): GNN 방향은 접고 `m13*`는 제출하지 않는다. 최종 후보는 `m5a` 그대로다(`m12d`의 +0.11은 오차 안이라 바꾸지 않는다).
+
+### D39. category 그래프 위의 GNN(수업 15 Pinterest 방식) — 접음(제안). GNN과 BERT를 이어 함께 학습하는 모델은 CE + 후보 attention만 파일럿 후보, 사용자 결정 대기 (사용자 질문, 2026-12-14 02시 00분)
+
+- 질문 1: 같은 category 상품을 그래프로 보고 GNN을 학습해 봤는가. → 그 조합은 비어 있었다. 두 가지로 쟀다(F52).
+  - 후보 그래프 GNN + 같은 leaf 연결: 0.8170 → 0.8155. 글 이웃 연결(0.8250)에 더해도 그대로.
+  - Pinterest 방식(고정 bi-encoder 벡터 + catalog 전체 item–category 그래프 층): 하이브리드 R@100 최고 0.9425(기준 0.9380), train 아닌 상품끼리는 0.9690(기준 0.9705). 실행 전에 정한 통과 기준(+1.0)에 못 미침.
+- 근거: train에 없는 상품은 진짜 category가 없어 글로 예측한 leaf를 쓴다. 연결이 글 밖의 정보를 주지 않는다. category 없는 글 이웃 그래프가 같은 결과다.
+- 질문 2: GNN과 bi-encoder / CE를 이어 하나의 모델로 쓸 수 없는가(순서는 어느 쪽이든).
+  - 있는 형태: BERT → GNN(TextGNN, PinSage), 이웃 글을 BERT 입력에 넣기, 층 사이에 끼우기(GraphFormers), CE 벡터 위에 후보끼리 보는 attention 층(HLATR). 서지 정보는 기억으로 적은 것이라 인용 전에 확인한다.
+  - 함께 학습하면 달라지는 점: 그래프 층을 val 1,660개가 아니라 train 18,000개로 학습할 수 있다. 이웃이 주는 정보의 한계(정답 category를 줘도 최종 +0.3, F5)는 그대로다(추정).
+  - 판단: 우리 병목은 같은 종류 안의 변형 구별이므로, 경쟁 후보를 서로 보게 하는 "CE + 후보 attention 층"만 겨냥이 맞다. category 이웃을 쓰는 세 형태는 F52 결과로 보아 기대가 낮다(추정).
+- 비용: CE + 후보 attention 파일럿은 `src/rerank.py` 모델 수정 + 노트북 GPU 약 1시간(추정). 전체 학습으로 가면 도메인 사전학습 전체 학습(D37)과 남은 시간을 두고 경쟁한다.
+- 결정(제안): category 그래프는 접는다. CE + 후보 attention 파일럿은 사용자 승인 후 실행. 최종 후보는 `m5a` 그대로.
+- 추가 (2026-12-14 14시 15분): 사용자가 파일럿을 승인해 노트북에서 돌렸다(12시 03분~14시 11분, F53).
+  - 결과: CE + 하이브리드 0.7015 → 0.6985(−0.30 [−1.25, +0.65]). 실행 전에 정한 통과 기준 0.7115에 못 미친다.
+  - 층은 다른 후보를 보긴 하지만(더하는 값의 query 안 표준편차 0.50, 따로 넣으면 0.06), 그 값이 쌍 점수를 따라가서(상관 0.87) 순위를 바꾸지 못한다. 후보 수 차이(학습 8개, 채점 30개)는 원인이 아니다.
+  - 결정(제안): CE + 후보 attention도 접는다. GNN 계열은 F50·F52·F53 세 형태 모두 이득이 없었다. 남은 후보는 도메인 사전학습 전체 실행(D37)뿐이고, 사용자 결정 대기다.
+  - `src/rerank.py`는 바꾸지 않았다. 코드는 `src/probes/rerank_listattn.py`(복사본)에만 있다.
+
+### D40. TA 구두 답변: MS MARCO 허용, pseudo labeling·인기 상품 억제 가능 — 남은 5일 전략(제안, 파일럿은 사용자 승인 후) (2026-12-14 16시 49분)
+
+- TA 답변(사용자가 2026-12-14에 직접 만나 듣고 전함. 글로 된 기록은 없음):
+  - MS MARCO 데이터셋은 허용된다.
+  - pseudo labeling, 자주 나오는 상품 억제 등은 다 가능하다.
+- 이 답으로 풀린 것: TA 질문 2(MS MARCO checkpoint), 4(test 전체를 보는 억제). 억제 없는 예비 파일(0.85204)을 준비할 필요가 없어졌다. 현재 최고 `m5a`(0.86927)가 그대로 최종 후보다.
+- 아직 불분명한 것(사용자 확인 필요): 두 경우 규칙과 gate(질문 5)를 따로 물었는지, public leaderboard로 값 고르기, `intfloat/e5-base` v1. 구두 답이므로 LMS 글이나 메일로 한 줄 기록을 받아 두기를 권한다.
+- checkpoint별 확인은 그대로 필요하다. "MS MARCO 허용"이 "이름에 msmarco가 들어간 모든 모델 허용"은 아니다. model card에 MS MARCO 외에 Amazon QA·리뷰가 섞여 있으면 금지다(예: sentence-transformers의 `all-*`, `multi-qa-*` 계열은 Amazon 데이터를 명시한다고 기억함, 쓰기 전에 card 확인).
+- 성능 전망(추정): 큰 폭은 기대하지 않는다. 근거는 세 가지다.
+  - 남은 오류는 같은 종류 안의 변형 혼동이고 리뷰에 구별 정보가 없는 경우가 많다(F5, D30). 초기값이 좋아져도 없는 정보는 생기지 않는다.
+  - MS MARCO는 짧은 질문 → 웹 문단이고, 우리는 리뷰 5개 → 상품 metadata다. 형태가 다르다.
+  - 이미 train 18,000개와 pseudo label로 학습해서 초기값의 영향이 줄어 있다. 지금까지 초기값을 바꾼 파일럿은 +1 안팎이었다(도메인 사전학습 +1.15, bert-large +0.90).
+  - 반대로 기대할 근거: 서로 다른 초기값의 CE를 앙상블하면 파일럿에서 +0.95~+1.40이 노이즈 밖으로 나왔다. MS MARCO로 학습한 CE는 지금 CE와 가장 다른 종류의 두 번째 모델이다.
+- 전략(제안):
+  1. 최종 후보 `m5a`는 건드리지 않는다. 새 모델은 "두 번째 CE로 앙상블에 더하기"로만 쓴다. 실패해도 잃는 것이 없다.
+  2. 파일럿(노트북, 같은 4,000 query 조건, 기준 0.7015): MS MARCO reranker checkpoint 1~2개를 CE 초기값으로 쓴다. 통과 기준은 단독 0.7115 이상 또는 기준 CE와 앙상블해서 +1.0 이상. card 확인을 먼저 한다.
+  3. 통과한 것 하나만 전체 학습(AWS L4에서 학습 + test 채점 약 9~10시간 추정)해서 지금 CE와 평균하고, 뒤 단계(두 경우 규칙, gate, 억제)는 그대로 둔다. Kaggle 1~2개 제출로 확인.
+  4. 도메인 사전학습 전체 실행(D37)과 GPU 시간을 두고 경쟁한다. MS MARCO 파일럿 결과를 보고 둘 중 하나(또는 둘 다 앙상블)를 고른다.
+  5. bi-encoder를 MS MARCO retriever로 바꾸는 것은 후순위다. 후보 단계 R@100이 이미 0.938(train 아닌 상품끼리 0.9705)이라 남은 여지가 작다.
+  6. 12월 17일 밤에 모델을 동결한다. 18~19일은 재현 경로(D25), README, Drive checkpoint, 보고서에 쓴다. 보고서가 성적의 50%다.
+- 상태: 파일럿은 사용자가 "아직 하지 말라"고 함. 승인 대기.
+
+### D41. bi-encoder를 `intfloat/e5-base`(v1)로 바꿔 다시 하기 — 단계별 진행 제안, 사용자 승인 대기 (사용자 제안, 2026-12-14 19시 09분)
+
+- 사용자가 전한 TA 답(구두, 2026-12-14): e5 학습 데이터 목록에서 MS MARCO까지는 된다. 사용자 해석: 금지는 "Amazon 데이터가 명시적으로 들어 있거나 학습 데이터를 알 수 없는 경우"다.
+- 두 경우 규칙·gate(TA 질문 5): 따로 묻지는 않았다. 사용자 판단: 억제를 "주어진 정보를 쓰는 것이니 된다"고 했으므로 같은 이유로 된다. 작성자도 같은 의견이다(뼈대는 11-15 답 범위, gate는 억제와 같은 종류의 test 리뷰 사용). TA 확인은 아니므로 보고서에 방법을 그대로 적는다.
+- `intfloat/e5-base` v1 판단(작성자): 위 기준이면 해당한다. 학습 데이터가 논문(arXiv 2212.03533)에 적혀 있고 Amazon을 이름으로 든 학습 데이터가 없다. 지킬 것: checkpoint 이름을 `intfloat/e5-base`로 정확히 쓰고(v2·multilingual 아님), README와 보고서에 논문을 학습 문서로 인용한다. 구두 답이라 LMS에 한 줄 기록을 받기를 권한다. 안 된다는 답이 오면 `m5a`로 돌아간다.
+- 기대 근거(계획 참고용, 보고서에 쓰지 않음): 폐기한 v2 실험(git history, commit 228b122)에서 fine-tuning한 e5 bi-encoder가 val R@10 0.6290, 당시 BERT bi-encoder 0.5190~0.5555였다. 반면 e5를 CE로 쓰면 나빴다(CE 단독 0.3485, BERT 0.6475). 따라서 bi-encoder만 바꾸고 CE는 BERT로 둔다.
+- 제안(단계마다 통과 기준, 실행 전 시간 보고 후 승인):
+  1. e5 bi-encoder 학습: `run_bi_c510.sh`와 같은 설정에 `--model intfloat/e5-base`만 바꾼다. `src/finetune.py`는 이미 e5의 mean pooling과 `query: ` / `passage: ` 접두어를 지원한다. dense, BM25 + e5, BM25 + BERT + e5 세 가지를 잰다. 통과 기준: 하이브리드 R@100 0.938 → 0.948 이상(train 아닌 상품끼리도 0.9705보다 위).
+  2. CE는 다시 학습하지 않고, 새 top-100을 기존 CE 두 개로 채점만 한다. 뒤 단계(두 경우 규칙, gate, 억제)는 그대로. val 비교 후 Kaggle 1~2개.
+  3. 시간이 남으면: 새 후보로 CE 재학습, 리뷰↔리뷰 encoder를 e5로, MS MARCO reranker를 두 번째 CE로.
+- 전체를 한 번에 다시 하지 않는 이유: 처음부터 끝까지는 L4로 20시간 이상이고, AWS 남은 시간이 불확실하며, 마감까지 5일에 보고서가 남아 있다.
+- 실행 전 확인할 것: AWS 두 계정의 남은 시간, CE checkpoint(`final_teacher`, `final_ce`)가 있는 곳(노트북에는 없음).
+- 추가 (2026-12-14 19시 18분, 사용자 질문과 요청):
+  - `intfloat/e5-base`를 노트북 HF cache에 내려받았다(사용자 승인, 약 439MB, revision `b533fe4636f4a2507c08ddab40644d20b0006d6a`). 학습은 아직 돌리지 않았다.
+  - 데이터 공개 여부: 목록은 논문에 다 적혀 있다. 지도 학습 3개(MS MARCO, NQ, NLI)와 원천 자료는 공개 데이터다. 다만 걸러서 만든 CCPairs 2.7억 쌍 자체를 내려받을 곳은 논문에도 공식 README(microsoft/unilm e5)에도 없다. News는 출처 이름이 없다.
+  - 공식 README는 "`-unsupervised`가 붙은 모델은 라벨 없는 데이터로만 사전학습"이라고 적는다. 따라서 접미어 없는 `e5-base`는 지도 학습까지 한 모델로 읽힌다(README 표의 BEIR 48.8, 논문의 지도 학습 E5-base 48.7과 맞음. 명시 문장은 없음).
+  - 예전 e5 CE가 나빴던 것은 "성능이 낮다"가 아니라 "학습이 시작되지 않았다"였다(loss가 2 epoch 내내 ln 8 = 2.08, CE 단독 0.3485). roberta-base(F48), DeBERTa 초반(F23)과 같은 현상이고 원인은 검증하지 않았다. e5를 CE로 쓸 수 없다는 증거는 아니다.
+  - bi-encoder 학습 시간: BERT 때 L4에서 epoch당 약 20분(학습 18분 + val), 4 epoch에 81분, 후보 만들기 8분이었다(`run_bi_c510.log`). e5도 같은 설정이면 L4에서 1.5~3시간(최대 8 epoch)으로 본다(추정).
+- 추가 (2026-12-14 19시 21분, 사용자 질문 "e5 reranker는 없나", HF 모델 목록과 card 확인):
+  - e5라는 이름의 reranker는 없다. E5 저자 계정(`intfloat`)의 모델 20개 중 reranker는 `intfloat/simlm-msmarco-reranker` 하나다(ELECTRA 계열, SimLM 논문 arXiv 2207.02578). card에 학습 데이터와 초기 모델이 적혀 있지 않고 MS MARCO 평가표만 있다. 문서 기준에 걸릴 수 있어 쓰려면 논문 확인과 TA 확인이 필요하다.
+  - 문서가 분명한 후보: `cross-encoder/ms-marco-MiniLM-L12-v2`(card: "trained on the MS Marco Passage Ranking task", 학습 데이터 `sentence-transformers/msmarco`만, base `microsoft/MiniLM-L12-H384-uncased`, 3,340만 parameter), `cross-encoder/ms-marco-electra-base`(같은 문구, base `google/electra-base-discriminator`). ELECTRA는 사전학습 데이터가 card에 없어 F48에서 뺐으므로 같은 이유로 후순위다. MiniLM base의 card는 쓰기 전에 확인한다.
+  - `BAAI/bge-reranker-base`: 학습 데이터가 "multilingual pair data"로만 적혀 있다. 데이터를 알 수 없으므로 쓰지 않는다.
+- 추가 (2026-12-14 19시 25분, 사용자 질문: MiniLM보다 electra-base가 낫지 않나, 사전학습 데이터까지 분명해야 하나):
+  - 사용자 논리: Amazon 데이터를 일반 사전학습에 쓴 것도 허용이므로, 사전학습 데이터 내용은 위반이 될 수 없다. fine-tuning 데이터에 Amazon이 없으면 된다. 작성자도 동의한다. 다만 TA 기준에는 "checkpoint의 공식 card나 학습 문서에 데이터와 학습 목적이 명확해야 한다"가 있으므로, 사전학습이 일반 언어모델 학습이라는 것은 문서로 보여야 한다. 문서는 card가 아니라 논문이어도 된다(11-06 답: card 또는 학습 문서).
+  - ELECTRA 확인: card(`google/electra-base-discriminator`)에는 데이터가 없지만, 논문(arXiv 2003.10555, 3.1절)에 "BERT와 같은 데이터, Wikipedia와 BooksCorpus 33억 token"(Large만 XLNet 데이터)이고 목적은 replaced token detection이라고 적혀 있다. 일반 사전학습이고 문서도 있다. F48에서 ELECTRA를 뺀 것은 card만 본 판단이었으므로 고친다(제안): `cross-encoder/ms-marco-electra-base`는 쓸 수 있다.
+  - MiniLM 확인: card에 "in-house로 사전학습한 UniLM v2(BERT-Base 크기)에서 distillation"이라고만 있고 데이터 이름이 없다. 문서는 오히려 ELECTRA보다 흐리다. 일반 사전학습(distillation)이라는 목적은 분명하다.
+  - MS MARCO에서의 성능(cross-encoder card의 표, MRR@10 dev / NDCG@10 TREC DL19): MiniLM-L12-v2 39.02 / 74.31, MiniLM-L6-v2 39.01 / 74.30, electra-base 36.41 / 71.99, nboost bert-base 34.75 / 70.94. 작다고 낮지 않다(v2 학습 방식이 더 좋음). 우리처럼 긴 입력으로 더 학습한 뒤에는 어느 쪽이 나은지 모른다.
+  - 제안: CE 두 번째 모델 후보는 electra-base reranker(BERT-base 크기, 사전학습 방식이 달라 앙상블 짝으로 적합)와 MiniLM-L12-v2(3배 빠름) 둘 다 같은 파일럿 조건으로 잰다. e5는 CE 초기값으로 쓰지 않는다(bi-encoder로만 학습된 모델이고, 예전 실행에서 학습이 시작되지 않았음).
+- 추가 (2026-12-14 21시 25분, reranker 파일럿 결과, 사용자 승인 "파일럿 돌려줘" 뒤 20시 08분~21시 23분 노트북에서 실행):
+  - 실행 전에 정한 통과 기준: CE + 하이브리드 0.7115 이상(기준 0.7015 + 1.0), 또는 기준 CE와 앙상블 +1.0 이상.
+  - 결과(val R@10, CE 단독 / CE + 하이브리드): 기준 0.6670 / 0.7015, MiniLM-L12-v2 0.6435 / 0.6955, electra-base 0.6805 / 0.7070. 기준과 앙상블: MiniLM +0.50 [−0.35, +1.35], electra +0.85 [−0.05, +1.70]. 둘 다 통과 못 함.
+  - electra-base는 앙상블 짝으로 도메인 사전학습 CE(+0.95), bert-large(+0.75)와 구별되지 않고, 세 모델 앙상블에 더하면 −0.70 [−1.30, −0.15]이다. 자세한 분석은 F54.
+  - 결정(제안): MS MARCO reranker는 접는다. reranker 쪽에서 MS MARCO로 얻을 것은 없다고 본다. 남은 MS MARCO·e5 방향은 1단계(e5-base v1 bi-encoder로 후보 recall 올리기)뿐이다. CE 단계는 어떤 모델을 써도 같은 후보 안에서 0.71 근처에 모이므로, 오를 여지는 후보(R@100)와 리뷰↔리뷰 신호 쪽에 있다(추정).
+  - ELECTRA 재허용 제안(19시 25분)은 문서 판단으로는 유지하지만, 성능 이유로 쓰지 않으므로 F48을 고칠 필요는 없다.
+- 추가 (2026-12-14 23시 05분, e5-base v1 bi-encoder 파일럿 결과, 사용자 승인 "파일럿 돌려줘" 뒤 22시 17분~23시 03분 노트북에서 실행):
+  - 실행 전에 정한 통과 기준: BM25 + e5 또는 BM25 + BERT + e5의 하이브리드 R@100이 0.9260 이상(같은 파일럿 조건의 BERT 0.9160 + 1.0).
+  - 결과(val, 같은 조건: train 4,000개, 3 epoch): dense R@10 / R@100 BERT 0.4230 / 0.8120 → e5 0.5765 / 0.8985. 하이브리드(a=0.3) R@10 / R@30 / R@100 BERT 0.6155 / 0.7875 / 0.9155 → e5 0.6710 / 0.8330 / 0.9320. 차이 +5.55 [+3.95, +7.15] / +4.55 [+3.20, +5.95] / +1.65 [+0.70, +2.60]. **통과.**
+  - BERT bi-encoder를 함께 넣어도 거의 안 오른다(R@100 0.9320 → 0.9335~0.9345). 후보 생성은 BM25 + e5 둘이면 된다.
+  - 4,000개로 학습한 e5가 18,000개로 학습한 현재 BERT(`ft_bert_c510`, 하이브리드 0.6640 / 0.8190 / 0.9355)와 하이브리드에서 비슷하다. 전체 학습 e5의 값은 아직 모른다.
+  - zero-shot e5-base v1은 R@10 0.3970이다(BM25 0.4845보다 낮음).
+  - 정정: CE checkpoint(`final_teacher`, `final_ce`)는 노트북에 있다(저장소 폴더의 `ckpt_1212_0853.zip`, 914MB. 19시 09분 메모의 "노트북에 없음"은 틀렸다). 2단계(새 후보를 기존 CE로 다시 채점)는 이 zip을 AWS에 올리면 재학습 없이 할 수 있다.
+  - 제안(사용자 결정 대기): 1단계를 AWS에서 전체 학습으로 돌린다(`run_bi_c510.sh`의 bi·hyb 단계에 `--model intfloat/e5-base`). 이어서 2단계로 새 top-100을 `final_ce`로 다시 채점해 최종 융합까지 val로 잰다. 그 전에 `intfloat/e5-base` v1을 이름으로 적은 TA 확인을 글로 받아 두기를 권한다(위반 시 0점이므로).
+
+### D42. 방법 전체를 e5 bi-encoder + 도메인 사전학습 CE로 다시 학습한다 — 사용자 결정, 코드 준비 완료 (2026-12-14 23시 43분)
+
+- 사용자 결정 (2026-12-14 23시 10분~23시 35분):
+  - bi-encoder를 `intfloat/e5-base`(v1)로 다시 학습하고, CE를 도메인 사전학습 모델(D37)에서 시작해 pseudo-labeling까지 다시 한다.
+  - 리뷰↔리뷰 encoder도 e5에서 시작한다.
+  - 예전 CE(`final_ce`)로 새 후보를 채점해 앙상블하는 것은 나중에 노트북에서 해 보고, 좋으면 넣는다.
+  - TTA(리뷰 순서 평균)는 뺀다.
+  - AWS 예산은 지금 추정(약 16~17시간)으로 진행한다. 넘치면 노트북에서 마저 한다. 거의 다 쓴 계정에서 시작해 다 쓰면 다른 계정으로 옮긴다.
+  - 이번에 돌리는 코드가 제출용 재현 경로가 되도록 깔끔하게 정리한다. D25("재현 경로는 마지막에 한 번에")는 GPU 단계에 한해 이 결정으로 바뀐다.
+- val split은 그대로 둔다(작성자 권고, D34와 같은 이유: 조기 종료, 하이브리드 비율, CE 가중치·깊이, gate의 "기억 없는 query 표본"이 val에서 나온다. 얻는 것은 학습 데이터 +11%).
+- 파이프라인(`run_final.sh`, `RETRIEVER=e5 CE_INIT=dapt TEACHER_DEPTHS=30`), L4 예상 시간은 12-11~12 실행 로그의 실측에서 계산:
+  1. `dapt`: `bert-base-uncased`를 catalog + train·test 리뷰 텍스트로 1 epoch 더 사전학습(`src/dapt_pretrain.py`). 노트북 실측 40.8분. 노트북에서 만든 것(`outputs/ckpt/dapt_bert`, `outputs/state_dapt_bert.zip` 439MB)을 올리면 건너뛴다.
+  2. `bi`: `intfloat/e5-base` bi-encoder(`ft_e5_c510`). BERT 때 epoch당 약 18분 + val, 최대 8 epoch, 2 epoch 동안 안 오르면 멈춤. 1.3~2.5시간.
+  3. `hyb`: BM25 + bi-encoder 후보 top-100(`hybrid_e5`). 약 10분.
+  4. `teacher`: CE 1차(train만, 3 epoch). 학습 3.06시간 + epoch별 val 17분 + val·test 깊이 30 채점 약 1.5시간 = 약 4.9시간.
+  5. `pseudo`: 수 초.
+  6. `final`: CE 2차(train + pseudo label). 학습 약 3.8시간 + val 약 45분 + test 깊이 100 채점 4.6시간 = 약 9.2시간.
+  7. `fuse`: CPU 수 분.
+- teacher를 깊이 30으로 채점해도 되는지 확인(예전 teacher 점수를 깊이 30으로 잘라 `pick_pseudo`를 다시 실행):
+  - 깊이 100: 3,821개(문턱 2.25, val 정밀도 90.1%). 깊이 30: 3,284개(문턱 3.0, 90.1%). 겹치는 것 3,065개. 같은 query에 다른 상품이 붙는 경우는 0건.
+  - 즉 고르는 상품과 정밀도는 같고, 개수가 약 14%(537개) 준다. z-score를 30개에서 계산해 차이의 눈금이 달라지고, 문턱을 0.25 단위로 찾기 때문이다. 학습 query 21,821개 중 2.5%라서 3.5시간을 들일 값은 아니라고 본다(작성자 판단).
+- bi-encoder는 도메인 사전학습을 하지 않는다(사용자 질문). 지금 사전학습 코드는 가려진 단어 맞히기(MLM)인데, e5는 MLM head가 없는 대조 학습 모델이라 그대로 적용하면 검색용으로 맞춰진 벡터 공간이 흐트러진다. e5에 맞는 형태(라벨 없는 대조 사전학습)는 파일럿이 없다. bi-encoder fine-tuning 자체가 18,000쌍의 도메인 적응이다(파일럿: zero-shot 0.3970 → 4,000개 학습 0.5765).
+- 코드 변경:
+  - `src/rerank.py --resume --save_min 20`: 학습 상태(모델, optimizer, schedule, 난수 상태, epoch 안의 위치)를 20분마다와 epoch 끝에 `outputs/ckpt/<name>/resume.pt`로 저장하고 이어서 한다. 채점도 20분마다 `outputs/cands/<name>_<split>_tta0_partial.npz`로 저장하고 이어서 한다(같은 쌍·batch·가중치일 때만 재사용).
+  - `src/finetune.py --resume`: epoch마다 같은 상태 + 지금까지의 최고 epoch를 저장한다. 끝나지 않은 학습은 `in_progress` 표시 파일이 남아서 `run_final.sh`가 덜 학습된 모델로 후보를 만들지 않는다.
+  - `src/finetune.py`가 `retriever.json`에 `prefix`("e5" / "none")를 적고 `src/hybrid.py`가 읽는다(예전에는 `--prefix e5`를 손으로 줘야 했다).
+  - `run_final.sh`: `RETRIEVER=bert|e5`, `CE_INIT=bert|dapt`, `TEACHER_DEPTHS`, `RESUME`, 단계 `dapt`, `pack`, `pack_full`. 기본값(`bert`, `bert`)의 명령은 예전과 같고 `--resume`만 붙는다(끊기지 않으면 결과에 영향 없음).
+  - `src/dapt_pretrain.py`: `src/probes/`에서 옮김(내용 동일, import 경로만 수정).
+  - `src/pack_state.py`: 남은 단계에 필요한 파일을 zip 하나로 묶고 푼다(수정 시각 복원: `run_final.sh`가 시각을 비교하므로).
+  - `aws_final_cell.py`: 옵션만 정하고 `run_final.sh`를 단계별로 부르는 새 AWS 셀. 단계가 끝날 때마다 작은 상태 zip을 만들어 내려받게 한다. 예전 `aws_one_cell.py`는 그대로 뒀다.
+- 확인(노트북, 작은 데이터):
+  - bi-encoder: 끊지 않은 실행과 "epoch 2 평가 직후에 강제 종료 → 다시 실행"이 epoch별 val 값과 조기 종료 시점까지 같다. loss는 소수 셋째 자리에서 다른데, 끊기 전 구간(epoch 1)에서도 같은 크기로 다르므로 GPU 연산의 비결정성이지 이어 하기의 오차가 아니다.
+  - CE: "epoch 2 중간(step 6)에 강제 종료 → 다시 실행"이 step 5부터 이어졌고, 이후 loss가 2.0370 대 2.0371, 2.0441 대 2.0425로 같은 수준이다(epoch 1의 실행 간 차이 2.0471 대 2.0457와 같은 크기). val 값 동일.
+  - 채점: 강제 종료 후 792 / 1,770쌍에서 이어서 끝낸 점수가 끊지 않은 실행과 완전히 같다(최대 차이 0).
+  - `run_final.sh` dry run: 기본 경로는 예전 명령과 같고, e5 + dapt 경로는 새 이름(`ft_e5_c510`, `hybrid_e5`, `final_teacher_e5_dapt`, `final_ce_e5_dapt`)으로 나온다. `pack_state.py`는 묶고 풀어 sha1과 수정 시각이 같음을 확인했다.
+  - 전체 파이프라인을 처음부터 끝까지 작은 데이터로 돌려 보는 시험은 하지 않았다(`run_final.sh`에 작은 실행 옵션이 없음). 각 스크립트 단위로만 확인했다.
+- 노트북에서 함께 진행: 리뷰↔리뷰 encoder `rm_e5`(`src/probes/review_match_local.sh rm_e5`, 23시 41분 시작, 약 55분). 학습 전 held-out R@1이 0.338이다(BERT는 학습 전 0.068, 학습 후 0.393).
+- 남은 일:
+  - 최종 결합(`m5a` 설정)은 아직 `src/probes/fuse_grid.py`에 있다. `run_final.sh`의 `fuse` 단계는 12-12 기본 설정이다. AWS가 도는 동안 `m5a` 설정을 재현 경로(`src/final_fuse.py`)로 옮기고 README를 새 경로로 고친다.
+  - AWS에서 돌리려면 commit + push가 필요하다(셀이 GitHub에서 코드를 받는다). 사용자 승인 대기.
+  - `intfloat/e5-base` v1에 대한 TA 서면 확인.
+
+- **갱신 (2026-12-15 00시 44분): 리뷰↔리뷰 encoder와 `m5a` 결합 설정을 재현 경로로 옮김** (사용자 질문 "저건 전체 파이프라인에 안 들어가? 재현 코드에는 다 포함되는 거지?"에 대한 조치)
+  - `src/final_fuse.py`: `--zd_w`(리뷰 encoder 점수 가중치), `--dense`(벡터 파일)를 추가했다. 이 스크립트로 `m5a` 설정을 다시 돌린 CSV가 제출한 `2021190616_m5a.csv`(Kaggle 0.86927)와 바이트 단위로 같다(`cmp` 확인).
+  - `src/review_match.py`: `--emb`(학습 뒤 val / test / train 전체 리뷰 묶음의 chunk 벡터 저장), `--encode_only`(끝난 checkpoint로 벡터만 다시 만들기)를 추가했다. 학습이 끝나면 `train_done.json`을 남기고, `retriever.json`에 prefix(`e5` / `none`)를 적는다. `rm_base` checkpoint로 다시 만든 벡터가 12-12에 만든 `outputs/rm/emb_rm_base.npz`와 배열 6개 모두 바이트 단위로 같다(같은 노트북 GPU).
+  - `run_final.sh`: 단계 `rm`(리뷰 encoder 학습 + 벡터, 이름은 `rm_base` 또는 `rm_e5`, `REVIEW_ENC`로 선택, 기본은 `RETRIEVER`와 같음)과 네 번째 결과물 `best`(`m5a` 설정, `BEST` 변수)를 추가했다. 기본 STEPS에 `rm`이 들어간다. 벡터 파일이 없으면 `best`만 건너뛴다. `aws_final_cell.py`의 단계 목록에도 `rm`을 넣었다.
+  - 리뷰 encoder는 중간 저장 후 이어 하기가 없다(짧아서 처음부터 다시 한다. 노트북 기준 학습 42분 + 벡터 6분). L4에서의 시간은 재지 않았다.
+  - 아직 안 한 것: 노트북에 있는 `outputs/rm/ckpt/rm_base`를 파이프라인 위치(`outputs/ckpt/rm_base`)로 옮기는 일과 README 재작성. 최종 제출을 정한 뒤 한 번에 한다.
+- **결과 (2026-12-15 00시 37분): `rm_e5`가 `rm_base`보다 낫다 → 새 파이프라인의 리뷰 encoder는 e5로 한다(`REVIEW_ENC=e5`)**
+  - held-out R@1: `rm_base` 0.393, `rm_e5` 0.494 (R@10 0.812).
+  - 라벨 없는 지표(리뷰가 가장 닮은 train 상품이 모델 1등과 같은 비율의 test − val 차이): teacher 점수 기준 BM25 +9.60%p, `rm_base` +9.55%p, `rm_e5` +11.54%p. final 점수 기준 +10.56 / +10.12 / +11.99%p. 리뷰 BM25를 넘은 리뷰↔리뷰 신호는 이것이 처음이다.
+  - 한계: val에는 정답이 train 상품인 query가 없어서 val R@10(0.8365 대 0.8370)으로는 차이를 볼 수 없다. 실제 이득은 Kaggle 제출로만 확인된다.
+  - 기존 `final_ce` 점수에 `rm_e5`만 바꿔 끼운 파일(`outputs/rm/subs/2021190616_m5a_rme5.csv`)을 만들어 뒀다. `m5a`와 1등이 같은 query 94.1%, top-10 평균 9.61개 공유. 제출은 사용자 승인 대기.
+
 ### TA에게 물을 것 (미해결)
 1. test 리뷰를 라벨 없이 self-training(pseudo-labeling)에 써도 되는지 (D9)
+   - **해결 (2026-12-13 15시 35분)**: 과제 PDF 5쪽 Provided Data에 "You may use all provided data during training, including the reviews in test_queries.json."이 있다. 본문과 같은 11.96pt 검정 글씨다(PDF content stream의 글꼴 크기와 색으로 확인. 숨은 글씨는 6쪽의 4.98pt 흰색 두 줄뿐). TA에게 묻지 않아도 된다.
 2. MS MARCO로 학습한 checkpoint(예: `cross-encoder/ms-marco-*`)를 써도 되는지 (D5)
+   - **해결 (2026-12-14, TA 구두 답변, D40)**: MS MARCO 데이터셋은 허용. checkpoint별 card 확인은 그대로 한다.
+   - 근거 재확인 (사용자 질문, 2026-12-14 16시 36분, HF dataset viewer 검색 API로 MS MARCO v1.1 train 조회):
+     - 확인: amazon.com 상품 페이지(`/dp/`)에서 온 문단이 들어 있다. 검색 결과 한 쪽에서 query 15개, 서로 다른 상품 URL 18개를 직접 봤다(책, DVD, 장난감, 쿨러 등). 그중 2개는 정답 문단(`is_selected` = 1)이다. 도움말·포럼 페이지도 있다.
+     - 확인 못 함: 정확한 개수. 이 검색은 단어 단위로 맞추기 때문에 D5에 적은 606은 정확한 수가 아니다(처음 10건 중 6건은 amazon.com URL이 없었다). 고객 리뷰 전용 페이지(`/product-reviews/`)는 읽은 약 40행에서 보지 못했다.
+     - 판단은 그대로다. 과제 데이터(Amazon Reviews)와 같은 데이터는 아니지만, "Amazon 상품 글이 섞인 데이터로 검색 학습"에는 해당하므로 TA 확인 전까지 쓰지 않는다.
+   - MS MARCO가 허용되면 e5도 되는가 (사용자 질문, 2026-12-14 16시 40분, model card 2개와 논문 arXiv 2212.03533 본문·부록 확인):
+     - `intfloat/e5-base-v2`: 그대로 금지다. TA가 금지한 이유는 MS MARCO가 아니라 학습 데이터 문서가 없다는 것이다(11-13). v2 card는 v1 논문만 가리키고, v1과 무엇이 다른지는 card에도 논문에도 없다.
+     - `intfloat/e5-base`(v1): 자동으로 풀리지 않는다. card의 Training Details는 "논문 참조" 한 줄이고 데이터 목록이 없다. 논문에 따르면 (1) 대조 사전학습 데이터 CCPairs 약 2.7억 쌍(Reddit, StackExchange, Wikipedia, S2ORC, Common Crawl 약 6,900만, News, 기타 + MS MARCO document 말뭉치의 웹페이지), (2) 지도 학습 MS MARCO passage ranking + NQ + NLI다. Amazon을 이름으로 든 학습 데이터는 없다(MTEB 평가용 Amazon 데이터만 표에 나온다).
+     - 논문에 적힌 학습 데이터 전체 (2026-12-14 18시 58분, 본문 3·4.2·5.1절과 부록 A Table 9): 초기값 `bert-base-uncased`. 대조 사전학습 CCPairs 약 2.7억 쌍 = Wikipedia(KILT판) 약 2,400만, Reddit(2018~2022-08) 약 6,000만, Common Crawl(2022-33 snapshot, MS MARCO document 말뭉치 웹페이지 포함) 약 6,900만, StackExchange 약 1,900만, S2ORC 약 9,000만, News 약 300만(출처 이름 없음), 기타 약 600만(SimpleWiki, GooAQ, WikiHow, Yahoo Answers). 걸러내기 전은 약 13억 쌍. 지도 학습 = NLI(SimCSE 공개판), MS MARCO passage ranking, NQ(DPR 설정). MS MARCO·NQ는 SimLM의 hard negative와 reranker 점수(distillation)를 재사용.
+     - v1에 남는 질문 두 가지: Common Crawl 쌍으로 한 대조 학습(검색형 학습이고 웹페이지에 amazon.com이 섞였을 수 있음, 확인 안 함)이 허용되는지, 공개된 checkpoint가 논문의 fine-tuned 모델이라는 것이 card에 명시되지 않은 점. TA에게 MS MARCO와 함께 물어야 한다.
 3. 추가 계정의 예산과 마감, 기존 계정의 남은 시간 (D11)
 4. test query 전체를 함께 보는 후처리(인기 상품 억제, D14)가 허용되는지. 라벨은 쓰지 않고, 정보검색의 hubness reduction 기법이다.
+   - **해결 (2026-12-14, TA 구두 답변, D40)**: 가능하다고 들음.
 5. train 상품과 나머지 상품을 따로 순위 매겨 합치는 규칙(D19)이 허용되는지. 합칠 때 쓰는 비율은 catalog의 train 상품 비율(0.4)로 고정한다.
+   - 4·5에 대한 메모 (사용자 지적, 2026-12-13 15시 35분): PDF 5쪽 문장은 "during training"이라서, 예측 단계에서 test 리뷰 전체를 함께 쓰는 억제(4)와 query별 p(5, D24)에는 글자 그대로 해당하지 않는다. "숨은 분포를 얻어내는 것"으로 보일 수 있다는 걱정이 남는다.
+   - 작성자 판단(TA 확인 아님): Honor Code가 금지하는 것은 "제공 파일 밖의 정보"다. 억제와 query별 p는 제공 파일(`test_queries.json`의 리뷰)에서 계산한 통계만 쓰고, 라벨이나 Kaggle 점수를 입력으로 쓰지 않는다. 같은 test 리뷰로 모델 가중치까지 바꾸는 pseudo-labeling이 허용되므로 그보다 약한 사용이다. 두 경우 규칙의 뼈대(후보를 train 상품과 나머지로 나누기)는 다른 test query를 쓰지 않는다.
+   - 그래도 문구가 딱 맞지는 않고 위반 시 0점이므로 TA에게 묻기를 권한다(사용자 결정 대기). 안 된다는 답이 오면 억제 없는 파일은 Kaggle 0.85204(m9h)다.

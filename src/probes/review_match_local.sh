@@ -6,6 +6,8 @@
 # Arms (same data and recipe, only the starting weights differ):
 #   rm_base : starts from bert-base-uncased
 #   rm_ft   : starts from the retrieval bi-encoder ft_bert_listwise_neg3_ep8 (review -> item text, from ckpt_1211_0258.zip)
+#   rm_e5   : starts from intfloat/e5-base (added 2026-12-14 after the e5 bi-encoder pilot; the name must contain
+#             "e5": finetune.py's Retriever adds the prefixes when the model name or checkpoint path does)
 # Recipe: 18,000 train-split items, reviews split 2 + 3 at random each epoch, chunks <= 382 tokens, soft-max (lse)
 # set score, in-batch negatives from the same / neighbouring category, batch 32, lr 2e-5, 3 epochs.
 # --grad_ckpt is needed on 8 GB (out of memory without it); 1.45 s per step, ~14 min per epoch, peak 3.7 GB.
@@ -46,6 +48,7 @@ for NAME in $ARMS; do
   case $NAME in
     rm_base) INIT=bert-base-uncased ;;
     rm_ft)   INIT=../outputs/ckpt/ft_bert_listwise_neg3_ep8 ;;
+    rm_e5)   INIT=intfloat/e5-base ;;   # 2026-12-14: both review sets get e5's "query: " prefix (its symmetric-task form)
     *) echo "unknown arm $NAME"; continue ;;
   esac
   echo "$(date '+%H:%M:%S') start $NAME (init $INIT)"
