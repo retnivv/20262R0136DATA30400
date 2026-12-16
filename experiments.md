@@ -1337,7 +1337,7 @@ Label-free check of `review_dense_probe.py` (share of queries whose best review 
 | `final_ce` | `rm_e5` | 0.0335 | 0.1534 | +0.1199 | +0.1346 |
 
 - `rm_e5` finds more matches than `rm_base` at rank 1 (+2.0 / +1.9 points of the gap) and is the first review-to-review signal above review BM25 on this check.
-- The best rule (`m5a` settings) with `rm_e5` in place of `rm_base`, on the same `final_ce` scores: val R@10 0.8365 (`rm_base` 0.8370; val has no memory-side answer, so it cannot show the difference), test rank-1 is a train item 0.615 (0.613). Against the submitted `m5a` file: same rank-1 item for 94.1% of the test queries, 9.61 of 10 items shared on average. File `outputs/rm/subs/2021190616_m5a_rme5.csv`, not submitted.
+- The best rule (`m5a` settings) with `rm_e5` in place of `rm_base`, on the same `final_ce` scores: val R@10 0.8365 (`rm_base` 0.8370; val has no memory-side answer, so it cannot show the difference), test rank-1 is a train item 0.615 (0.613). Against the submitted `m5a` file: same rank-1 item for 94.1% of the test queries, 9.61 of 10 items shared on average. File `outputs/rm/subs/2021190616_m5a_rme5.csv`, made by the `final_fuse.py` call of the next section with `--dense outputs/rm/emb_rm_e5.npz`. Submitted 2026-12-15 00:49 KST as `m5a_rme5`: Kaggle public 0.87048 (`m5a` 0.86927, +0.12 points; about 6% of the rank-1 items differ, so the difference is small against the noise of the public half).
 - Files: `outputs/rm/logs/rm_e5.log`, `rm_e5_probe_teacher.log`, `rm_e5_probe_final.log`, `runner_rm_e5.log`; `outputs/rm/ckpt/rm_e5`, `outputs/rm/emb_rm_e5.npz` (not in Git).
 
 ## The best submission through the reproducible path, check, 2026-12-14 23:52 - 2026-12-15 00:44
@@ -1351,3 +1351,66 @@ Label-free check of `review_dense_probe.py` (share of queries whose best review 
 | tiny run (16 items, CPU, BERT and e5 start): vectors written right after training against `--encode_only` from the saved checkpoint | max difference 0.0; `retriever.json` records the prefix (`e5` / `none`) and `--encode_only` follows it |
 
 `run_final.sh` (default path) now prints, for the steps `rm fuse`, the `review_match.py` command of `rm_base` and the `final_fuse.py` call above with `--dense outputs/cands/rm_base_emb.npz` -> `2021190616_best.csv`.
+
+## New pipeline on AWS (e5 bi-encoder, DAPT cross-encoder), first server, 2026-12-15 01:19 - (stopped before the final cross-encoder was saved)
+
+Command (cell `aws_final_cell.py`, code at `e89fc2a`, L4 24 GB, torch 2.10.0+cu128, transformers 5.20.2): `RETRIEVER=e5 CE_INIT=dapt REVIEW_ENC=e5 TEACHER_DEPTHS=30 DEPTHS="30 50 100" bash run_final.sh data 2021190616 <step>`, one step per call. Times are KST (server clock UTC + 9 h).
+
+| step | name | time | val result | same step of the BERT path |
+|---|---|---|---|---|
+| `dapt` | `dapt_bert` | skipped (made on the laptop, `state_dapt_bert.zip`) | | |
+| `bi` | `ft_e5_c510` | 01:19 - 03:01 (1 h 41 min) | dense only R@10 0.6370, R@30 0.7905, R@50 0.8530, R@100 0.9140 (best epoch 3, early stop after 5) | `ft_bert_c510` R@10 0.5325, R@100 0.8755 |
+| `hyb` | `hybrid_e5` | 03:01 - 03:08 | alpha 0.3: R@1 0.3590, R@10 0.7085, R@30 0.8505, R@50 0.8995, R@100 0.9530 | `hybrid_c510` 0.6640 / 0.8190 / 0.8725 / 0.9355 (R@10 / 30 / 50 / 100) |
+| `teacher` | `final_teacher_e5_dapt` | 03:08 - 07:47 (4 h 39 min; test scoring at depth 30 about 78 min) | depth 30 per epoch (CE only / CE + hybrid): 0.7290 / 0.7360, 0.7135 / 0.7400; final depth 30: w 0 0.7270, w 0.5 0.7405, w 1.0 **0.7415** (R@1 0.4180), w 2 0.7325 | `final_teacher` depth 30 per epoch 0.7170 / 0.7150 / 0.7160, chosen depth 100 0.7260 |
+| `pseudo` | | 07:47 | margin >= 3.0, val precision 90.2%, 4,118 labels (368 val + 3,750 test, about 366 wrong expected) | 3,821 labels |
+| `final` | `final_ce_e5_dapt` | started 07:47; at 09:00 epoch 1 step 5,400 of 5,530 (about 74 min per epoch) | not received | |
+
+- The step `final` did not deliver its state zip. The last zip the browser received is `state_e5_dapt_after_pseudo.zip` (07:48). In the evening the account of the first server answered "access denied" (reported by the user, 2026-12-15 about 21:00); the cause is not confirmed (budget used up is the likely one). The checkpoint of `final_ce_e5_dapt` is only on that server.
+- The four zips were downloaded a second time at 13:21 - 13:23 (`... (1).zip`); the copies are identical to the first ones (sha256).
+- Interim check on the laptop (2026-12-15 21:08, scratch folder, nothing submitted): the best rule on the **teacher** scores of the new pipeline, `python src/final_fuse.py --scores final_teacher_e5_dapt --tag tbest_e5_dapt --time_model mix --help_w 0.5 --len_w 0.5 --ver_w 0.5 --cat_w 1.0 --gate mass --outside 5 --zd_w 1.0 --dense outputs/rm/emb_rm_e5.npz --hub 2:0.5 --primary 2:0.5`:
+
+| scores | depth | val R@10, no hubness | val R@10, tau 2 lam 0.5 | test rank-1 is a train item |
+|---|---|---|---|---|
+| `final_ce` (old pipeline, `m5a_rme5`, Kaggle 0.87048) | 100 | 0.7900 | 0.8365 | 0.615 |
+| `final_teacher_e5_dapt` (new pipeline, teacher only) | 30 | 0.8040 | 0.8115 | 0.560 |
+
+- Before the hubness step the new teacher at depth 30 is 1.4 points above the old final cross-encoder at depth 100. After it, it is 2.5 points below: the hubness step adds 0.75 points at depth 30 and 4.65 points at depth 100. Not verified why; the candidate list of 30 holds the answer for 0.8505 of the val queries (0.9530 at depth 100), so a shorter list leaves less to reorder (hypothesis). The teacher-only file is therefore not a submission candidate; the final cross-encoder scored at depth 100 is still needed.
+
+## New pipeline on AWS, second server: final cross-encoder, review encoder, fuse, 2026-12-15 21:38 - 2026-12-16 06:58
+
+Same cell and command as the section above, code at `e89fc2a`, second server (L4). `state_dapt_bert.zip` and `state_e5_dapt_after_pseudo.zip` were uploaded; the steps `dapt bi hyb teacher pseudo` were skipped and `final` started from scratch at 21:38. The browser tab was reloaded during the run, so the zips were fetched by hand the next morning (`state_e5_dapt_after_fuse.zip`, `state_e5_dapt_full.zip`).
+
+| step | name | time (KST) | val result | same step of the BERT path |
+|---|---|---|---|---|
+| `final` | `final_ce_e5_dapt` | 21:38 - 06:21 (8 h 43 min: 3 epochs of 5,530 steps, about 72 min each; val scoring at depth 100 1,534 s; test scoring at depth 100 15,456 s) | 22,118 training queries (18,000 + 4,118 pseudo labels); depth 30 per epoch (CE only / CE + hybrid): 0.7270 / 0.7395, 0.7290 / 0.7415; after epoch 3, best w per depth: depth 30 0.7490, depth 50 0.7515, depth 100 **0.7540** (w 1.0, R@1 0.4245; CE only 0.6955) -> chosen depth 100, w 1.0 | `final_ce` depth 30 per epoch 0.7110 / 0.7150; chosen depth 100 0.7345 |
+| `rm` | `rm_e5` | 06:21 - 06:53 (1,893 s; peak 4.17 GB) | held-out R@1 before / ep 1 / ep 2 / ep 3: 0.3385 / 0.4658 / 0.4923 / 0.4958 (R@10 0.8085) | laptop run of `rm_e5`: 0.3383 / 0.4685 / 0.4923 / 0.4938 |
+| `fuse` | four versions | 06:54 - 06:58 | table below | |
+
+Versions written by the step `fuse` (val R@10; "train item" = share of test queries whose rank-1 item is a train item):
+
+| file `2021190616_<tag>.csv` | scores | settings | val R@10, no hubness | val R@10, primary | train item | Kaggle public |
+|---|---|---|---|---|---|---|
+| `clean_e5_dapt` | teacher, depth 30 | two-case rule (review BM25 0.5, time 0.5), no hubness | 0.7625 | 0.7625 | 0.798 | 0.81820 |
+| `teacher_e5_dapt` | teacher, depth 30 | + hubness tau 2 lam 0.5 (tau 4: 0.7920) | 0.7625 | 0.7720 | 0.735 | 0.82405 |
+| `final_e5_dapt` | final CE, depth 100 | same (tau 4: 0.8125) | 0.7655 | 0.7855 | 0.762 | 0.85597 |
+| `best_e5_dapt` | final CE, depth 100 | `m5a` settings (`BEST` of `run_final.sh`) with `rm_e5` | 0.8215 | **0.8630** | 0.598 | **0.88588** (2026-12-16 11:03, message `best_e5_dapt`) |
+| for comparison: `m5a_rme5` (old pipeline: `hybrid_c510`, `final_ce`, same settings) | final CE, depth 100 | | 0.7900 | 0.8365 | 0.615 | 0.87048 |
+
+- `best_e5_dapt` against `m5a_rme5`: val R@10 +2.65 points, Kaggle public +1.54 points. Same rank-1 item for 78.4% of the test queries, 7.07 of 10 items shared on average.
+- The file was made by the unchanged pipeline script on the server (no manual step after `run_final.sh`). Format check before the submission: 19,858 rows in the order of `test_queries.json`, 10 distinct catalog ids per row.
+- Which of the three changes (e5 bi-encoder, DAPT cross-encoder start, teacher depth 30) gives how much is not separated by this run.
+
+Kaggle public scores of the stages of this run (ablation, submitted 2026-12-16 11:06, user request "ablation 용으로 제출 몇번 해보자"; message = file tag):
+
+| file `2021190616_<tag>.csv` | what it is | val R@10 | Kaggle public |
+|---|---|---|---|
+| `hybrid_e5` | BM25 + e5 bi-encoder, no cross-encoder | 0.7085 | 0.73743 |
+| `final_ce_e5_dapt` | + final cross-encoder (depth 100, CE + 1.0 z(hybrid)), no train-review rule | 0.7540 | 0.78859 |
+| `clean_e5_dapt` | teacher cross-encoder + two-case rule (review BM25, time), no pseudo labels, no hubness | 0.7625 | 0.81820 |
+| `teacher_e5_dapt` | + hubness reduction (tau 2, lam 0.5) | 0.7720 | 0.82405 |
+| `final_e5_dapt` | final cross-encoder (pseudo labels) + two-case rule + hubness | 0.7855 | 0.85597 |
+| `best_e5_dapt_nohub` | best settings without hubness reduction | 0.8215 | 0.87259 |
+| `best_e5_dapt` | best settings | 0.8630 | **0.88588** |
+
+- Same stages of the BERT pipeline (2026-12-12 / 13): clean 0.75727, best without hubness 0.85204 (`m9h`), best 0.86927 (`m5a`).
+- Hubness reduction adds 1.33 points on the best settings (1.72 in the BERT pipeline).

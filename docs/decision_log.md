@@ -674,7 +674,23 @@
   - held-out R@1: `rm_base` 0.393, `rm_e5` 0.494 (R@10 0.812).
   - 라벨 없는 지표(리뷰가 가장 닮은 train 상품이 모델 1등과 같은 비율의 test − val 차이): teacher 점수 기준 BM25 +9.60%p, `rm_base` +9.55%p, `rm_e5` +11.54%p. final 점수 기준 +10.56 / +10.12 / +11.99%p. 리뷰 BM25를 넘은 리뷰↔리뷰 신호는 이것이 처음이다.
   - 한계: val에는 정답이 train 상품인 query가 없어서 val R@10(0.8365 대 0.8370)으로는 차이를 볼 수 없다. 실제 이득은 Kaggle 제출로만 확인된다.
-  - 기존 `final_ce` 점수에 `rm_e5`만 바꿔 끼운 파일(`outputs/rm/subs/2021190616_m5a_rme5.csv`)을 만들어 뒀다. `m5a`와 1등이 같은 query 94.1%, top-10 평균 9.61개 공유. 제출은 사용자 승인 대기.
+  - 기존 `final_ce` 점수에 `rm_e5`만 바꿔 끼운 파일(`outputs/rm/subs/2021190616_m5a_rme5.csv`)을 만들어 뒀다. `m5a`와 1등이 같은 query 94.1%, top-10 평균 9.61개 공유.
+  - 제출 (사용자 승인, 2026-12-15 00시 49분, 이름 `m5a_rme5`): Kaggle public 0.87048. `m5a` 0.86927보다 +0.12%p다. 방향은 라벨 없는 지표와 같지만 차이가 작아서 이것만으로 확정하지는 않는다.
+
+- **진행 (2026-12-15 21시 10분): 첫 서버에서 `pseudo` 단계까지만 받았다. 마지막 CE(`final`)는 받지 못했다**
+  - 받은 것(`state_e5_dapt_after_pseudo.zip`, 07시 48분): `ft_e5_c510`, `hybrid_e5`(val R@10 0.7085, R@100 0.9530. BERT 쪽 0.6640 / 0.9355), teacher `final_teacher_e5_dapt`(깊이 30, val R@10 0.7415. 기존 teacher 깊이 100에서 0.7260), pseudo label 4,118개.
+  - 못 받은 것: `final_ce_e5_dapt`. 09시에 epoch 1이 거의 끝난 상태였고, 그 뒤 zip이 내려오지 않았다. 21시쯤 사용자가 접속하려 하자 "access denied"가 떴다. 원인은 확인하지 못했다(예산 소진으로 추정).
+  - 노트북에서 한 중간 확인: 새 teacher 점수(깊이 30)에 최고 규칙을 적용하면 val R@10 0.8115(hubness 전 0.8040)다. 기존 최고(`final_ce` 깊이 100)는 0.8365(hubness 전 0.7900)다. hubness 전에는 새 쪽이 높지만 후보 30개로는 hubness 단계의 이득이 작다. 그래서 teacher만으로 만든 파일은 제출 후보로 쓰지 않는다.
+  - 남은 일: 두 번째 서버에 `state_dapt_bert.zip`과 `state_e5_dapt_after_pseudo.zip`을 올리고 같은 셀을 실행한다. `final`(학습 약 2.5시간 + 깊이 100 test 점수 약 4.3시간, 추정) → `rm` → `fuse`. 사용자 결정 대기.
+
+- **결과 (2026-12-16 11시 03분): 새 파이프라인의 최종 파일 `best_e5_dapt`가 Kaggle public 0.88588 — 현재 최고**
+  - 두 번째 서버에서 `final` → `rm` → `fuse`를 끝냈다(12-15 21시 38분 ~ 12-16 06시 58분, 약 9시간 20분). 앞 단계는 첫 서버에서 받은 zip으로 건너뛰었다.
+  - 마지막 CE(`final_ce_e5_dapt`): val R@10 0.7540(깊이 100, w 1.0). 기존 `final_ce`는 0.7345.
+  - 최종 결합(`m5a` 설정 + `rm_e5`): val R@10 0.8630(hubness 전 0.8215). 기존 최고 `m5a_rme5`는 0.8365(0.7900).
+  - 제출(사용자 요청 "제출해줘", 이름 `best_e5_dapt`): public 0.88588. `m5a_rme5` 0.87048보다 +1.54%p. val(+2.65%p)과 방향이 같다.
+  - 이 파일은 서버에서 `run_final.sh`가 그대로 만든 것이다. 손으로 한 후처리가 없다. checkpoint 포함 zip(`state_e5_dapt_full.zip`, 1.66 GB)도 받아 뒀다.
+  - 남은 일: 최종 제출을 이 파일로 정하면 `run_final.sh` 기본값을 새 경로로 바꾸고 README를 다시 쓴다. Drive에 `state_e5_dapt_full.zip`을 올린다. `intfloat/e5-base` v1에 대한 TA 서면 확인은 아직 없다.
+  - ablation 제출(사용자 요청, 2026-12-16 11시 06분): `hybrid_e5` 0.73743 → `final_ce_e5_dapt` 0.78859 → `clean_e5_dapt` 0.81820 → `teacher_e5_dapt` 0.82405 → `final_e5_dapt` 0.85597 → `best_e5_dapt_nohub` 0.87259 → `best_e5_dapt` 0.88588. 표는 `experiments.md`에 있다.
 
 ### TA에게 물을 것 (미해결)
 1. test 리뷰를 라벨 없이 self-training(pseudo-labeling)에 써도 되는지 (D9)
