@@ -1461,3 +1461,23 @@ Average of the two complete pipelines (`pipeline_ensemble.py`): each pipeline's 
 - The public score rises up to c = 0.25 - 0.35 and falls after; val (non-memory side) is flat up to 0.15 and falls after. Val cannot see the memory side, where the old pipeline may add more (not verified).
 - The gain (+0.39) is about two to three times the spread of the single-setting variants above (-0.17 to +0.07); it was read off the public board with five tries of c, so it is optimistic.
 - Cost: the file needs both pipelines (BERT path and e5 + DAPT path of `run_final.sh`) and this script as an extra step; `best_e5_dapt` needs one.
+
+## Baselines without a neural model: BM25 + review timestamps (2026-12-16 13:15 - 13:20, CPU 5 min)
+
+Question: every baseline so far uses the review text only. How much do the review timestamps add to the simplest text model?
+
+- `python src/probes/bm25_time_baseline.py` writes the BM25 top-100 (k1=3, b=1, log query weights; val R@10 0.4845, R@100 0.8415) as `outputs/cands/bm25only_{val,test}_scores.npz` (ce = hyb = BM25 score, w = 0). Its top-10 file differs from the submitted `2021190616_bm25.csv` in 56 rows (11 sets): order of tied scores.
+- `python src/final_fuse.py --scores bm25only --tag <tag> --time_model mix --hub 2:0.5 --primary none <options>`: the two-case rule of the final method on top of z(BM25), p = 0.5, no gate, temperature 1.0 (val). Log: `outputs/logs/bm25_time_baseline_1216.log`.
+
+| tag | added to BM25 | options | val R@10, no hubness | val R@10, hubness tau 2 lam 0.5 (inflated, F46) | test rank-1 is a train item | Kaggle |
+|---|---|---|---|---|---|---|
+| `bm25` | nothing | | 0.4845 | | | 0.51586 |
+| `bm25_time` | timestamp LLR on train items, weight 0.5 | `--zr_w 0 --time_w 0.5` | 0.4765 | 0.5650 | 0.842 | 0.63510 |
+| `bm25_time1` | same, weight 1.0 | `--zr_w 0 --time_w 1.0` | 0.4975 | 0.6205 | 0.897 | 0.63188 |
+| `bm25_time_cat` | + time predicted from the catalog text (ridge) for the other items | `--zr_w 0 --time_w 0.5 --cat_w 1.0` | 0.4990 | 0.5820 | 0.833 | 0.64779 |
+| `bm25_rev_time_cat` | + BM25 against the train reviews of the item | `--zr_w 0.5 --time_w 0.5 --cat_w 1.0` | 0.5140 | 0.6105 | 0.887 | 0.66733 |
+
+- Val holds no query whose answer is a train item, so the val column shows only what happens to the other queries: the timestamps do not hurt them (0.4765 - 0.4975), and the catalog time prior adds about +2.2 (0.4765 -> 0.4990). The gain on the queries whose answer is a train item can only be read on Kaggle.
+- Rank 1 is a train item for 83-90% of the test queries (train items are 40% of the catalog): with a weak text score and a constant p = 0.5 the best time-compatible train item takes half of the probability. The top-10 still holds the other side's items; no gate is used in these baselines.
+- Kaggle (2026-12-16 13:22 KST, files without hubness): the timestamps alone lift BM25 from 0.51586 to 0.63510 (+11.9 points), more than the fine-tuned bi-encoder alone (0.55071) and close to the BM25 + BERT hybrid (0.67982), without any training. Weight 0.5 vs 1.0: 0.63510 vs 0.63188, no reliable difference. The catalog time prior adds +1.27 (0.64779) and the review-to-review BM25 another +1.95 (0.66733).
+- Reading: the gain sits on the queries whose answer is a train item, which val does not contain (val moved by -0.8 to +1.3 for the same files).
