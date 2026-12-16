@@ -1481,3 +1481,66 @@ Question: every baseline so far uses the review text only. How much do the revie
 - Rank 1 is a train item for 83-90% of the test queries (train items are 40% of the catalog): with a weak text score and a constant p = 0.5 the best time-compatible train item takes half of the probability. The top-10 still holds the other side's items; no gate is used in these baselines.
 - Kaggle (2026-12-16 13:22 KST, files without hubness): the timestamps alone lift BM25 from 0.51586 to 0.63510 (+11.9 points), more than the fine-tuned bi-encoder alone (0.55071) and close to the BM25 + BERT hybrid (0.67982), without any training. Weight 0.5 vs 1.0: 0.63510 vs 0.63188, no reliable difference. The catalog time prior adds +1.27 (0.64779) and the review-to-review BM25 another +1.95 (0.66733).
 - Reading: the gain sits on the queries whose answer is a train item, which val does not contain (val moved by -0.8 to +1.3 for the same files).
+
+## Ablations for the report, new pipeline (2026-12-16 23:16 - 23:49, laptop CPU; every file scored on Kaggle)
+
+All rows use the scores of the AWS run (`final_ce_e5_dapt`, `final_teacher_e5_dapt`, `hybrid_e5`, `rm_e5_emb.npz`); nothing was retrained. Commands: `python src/probes/fuse_grid.py <scores> outputs --dense outputs/cands/rm_e5_emb.npz --set <tag>:<keys>` (logs `outputs/logs/fuse_grid_ab_1216.log`, `fuse_grid_ab_teacher_1216.log`, `fuse_grid_ab_d30_1216.log`). Best settings = `zd=1,help=0.5,len=0.5,ver=0.5,cat=1,gate=mass,out=5` (zr 0.5, time 0.5 are the defaults), hubness tau 2, lam 0.5. Reference `ab_full` = the best settings recomputed on the laptop (byte-identical to `n0`, 55 rows differ from the server-made `best_e5_dapt`): Kaggle 0.88588, the same score as the server file.
+
+Val columns: the non-memory side only (no val answer is a train-split item); the column with hubness is inflated (F46).
+
+### Leave one part out of the final method
+
+| tag | removed part (keys changed) | val R@10 no hubness | val R@10 hubness | test rank-1 is a train item | train items in the test top-10 | Kaggle | vs full |
+|---|---|---|---|---|---|---|---|
+| `ab_full` | nothing | 0.8215 | 0.8630 | 0.598 | 2.30 | **0.88588** | |
+| `ab_notime` | timestamp LLR (`time=0`) | 0.8055 | 0.8365 | 0.591 | 2.84 | 0.85718 | -2.87 |
+| `ab_nofields` | helpful votes, review length, verified purchase (`help, len, ver = 0`) | 0.8120 | 0.8375 | 0.601 | 2.62 | 0.87370 | -1.22 |
+| `ab_nocat` | time predicted from the catalog text (`cat=0`) | 0.8025 | 0.8500 | 0.603 | 2.30 | 0.88246 | -0.34 |
+| `ab_nometa` | all of the three above: no review field other than the text | 0.7800 | 0.8040 | 0.565 | 3.16 | 0.82395 | **-6.19** |
+| `ab_nozd` | review-to-review bi-encoder (`zd=0`) | 0.8160 | 0.8515 | 0.591 | 2.55 | 0.88165 | -0.42 |
+| `ab_nozr` | review-to-review BM25 (`zr=0`) | 0.8175 | 0.8505 | 0.595 | 2.56 | 0.88357 | -0.23 |
+| `ab_notext` | both review-to-review text scores | 0.8010 | 0.8325 | 0.589 | 3.15 | 0.87813 | -0.78 |
+| `ab_nogate` | per-query gate (constant p = 0.5) | 0.7900 | 0.8140 | 0.815 | 3.19 | 0.87793 | -0.80 |
+| `ab_noout` | train items from outside the candidates (`out=0`) | 0.8245 | 0.8715 | 0.581 | 2.03 | 0.88357 | -0.23 |
+| `best_e5_dapt_nohub` (server file) | hubness reduction | 0.8215 | | | | 0.87259 | -1.33 |
+| `ab_final_d30` | candidates 31-100 (final cross-encoder scores cut to the hybrid top-30, w 1.0 picked on val) | 0.8040 | 0.8110 | 0.561 | 1.92 | 0.85436 | -3.15 |
+| `ab_teacher` | pseudo labels and candidates 31-100 (teacher cross-encoder, scored at depth 30 only) | 0.8030 | 0.8090 | 0.561 | 1.89 | 0.85376 | -3.21 |
+
+### Adding the parts one at a time (final cross-encoder, depth 100; hubness on from `cu1`)
+
+| tag | method | val R@10 no hubness | val R@10 hubness | test rank-1 is a train item | Kaggle | step |
+|---|---|---|---|---|---|---|
+| `final_ce_e5_dapt` | cross-encoder + hybrid, no train review, no hubness | 0.7540 | | | 0.78859 | |
+| `cu1` | + two-case rule with review-to-review BM25 (p 0.5) + hubness | 0.7455 | 0.7580 | 0.595 | 0.81136 | +2.28 |
+| `cu2` | + timestamp LLR | 0.7660 | 0.7900 | 0.765 | 0.85758 | +4.62 |
+| `cu3` | + helpful votes, review length, verified purchase | 0.7755 | 0.8030 | 0.808 | 0.86856 | +1.10 |
+| `cu4` | + time predicted from the catalog text | 0.7840 | 0.8140 | 0.797 | 0.87400 | +0.54 |
+| `cu5` | + review-to-review bi-encoder | 0.7905 | 0.8185 | 0.821 | 0.87481 | +0.08 |
+| `ab_noout` | + per-query gate | 0.8245 | 0.8715 | 0.581 | 0.88357 | +0.88 |
+| `ab_full` | + train items from outside the candidates | 0.8215 | 0.8630 | 0.598 | 0.88588 | +0.23 |
+
+### Stages before the rule (first stage and reranking)
+
+| file | method | val R@10 | Kaggle |
+|---|---|---|---|
+| `dense_bertft_in100` | fine-tuned BERT bi-encoder `ft_bert_c510` alone, ranked inside the `hybrid_c510` top-100 (exact dense search on val: 0.5325) | 0.5455 | 0.57750 |
+| `hybrid_c510` | BM25 + `ft_bert_c510` (alpha 0.3) | 0.6640 | 0.67187 |
+| `dense_e5ft_in100` | fine-tuned e5 bi-encoder `ft_e5_c510` alone, ranked inside the `hybrid_e5` top-100 (exact dense search on val: 0.6370) | 0.6410 | 0.68929 |
+| `hybrid_e5` | BM25 + `ft_e5_c510` (alpha 0.3) | 0.7085 | 0.73743 |
+| `final_teacher_e5_dapt_only` | teacher cross-encoder alone, depth 30 | 0.7270 | 0.75878 |
+| `final_teacher_e5_dapt` | teacher cross-encoder + hybrid (w 1.0), depth 30 | 0.7415 | 0.77731 |
+| `final_ce_e5_dapt_d30` | final cross-encoder (train + pseudo labels) + hybrid (w 1.0), depth 30 | 0.7490 | 0.78114 |
+| `final_ce_e5_dapt_only` | final cross-encoder alone, depth 100 | 0.6955 | 0.73421 |
+| `final_ce_e5_dapt` | final cross-encoder + hybrid (w 1.0), depth 100 | 0.7540 | 0.78859 |
+
+The two `_in100` rows are not an exact dense search: the test queries were only scored inside the hybrid top-100 (the checkpoint would have to be run again for the exact list). On val the restriction adds +0.4 (e5) and +1.3 (BERT) to R@10, so these Kaggle numbers are slightly optimistic for "dense only". Check of the recipe: the first 10 columns of `hybrid_e5_test.npz` equal the submitted `hybrid_e5` file in every row, and the teacher rerank recomputed from the score file equals the server-made file in every row.
+
+Reading:
+- The review fields other than the text are the largest block of the final method: -6.19 when all are removed, -2.87 for the timestamps alone, -1.22 for helpful votes + length + verified purchase, -0.34 for the catalog time prior. In the cumulative order the timestamps add +4.62.
+- **Pseudo labels vs depth (correction of an earlier reading).** At the same depth 30 the pseudo-labelled cross-encoder is +0.38 over the teacher as a reranker (0.77731 -> 0.78114) and +0.06 inside the full method (0.85376 -> 0.85436). Going from depth 30 to 100 with the same cross-encoder adds +0.75 as a reranker and **+3.15** inside the full method. So the +3.2 between `teacher_e5_dapt` (0.82405) and `final_e5_dapt` (0.85597) in the stage table above is the depth of the candidate list, not the pseudo labels. (The BERT path, where teacher and final were both scored at depth 100, gave +0.24 / +0.48 for the pseudo labels.)
+- Depth matters far more with the review memory than without it (+3.15 vs +0.75): the memory evidence can lift a train item from rank 31-100, the cross-encoder alone rarely does (hypothesis; the split by rank of the lifted items was not computed).
+- The cross-encoder alone at depth 100 (0.73421) is below the hybrid list it reranks (0.73743); with the hybrid score added it is +5.1 above. At depth 30 the cross-encoder alone is already above the hybrid (0.75878).
+- e5 start vs BERT start of the bi-encoder: +11.2 dense (0.57750 -> 0.68929), +6.6 after mixing with BM25 (0.67187 -> 0.73743).
+- The gate adds +0.80 / +0.88; without it rank 1 is a train item for 81.5% of the test queries (59.8% with it; train items are 40% of the catalog).
+- The two review-to-review text scores overlap: -0.23 and -0.42 one at a time, -0.78 together; in the cumulative order the bi-encoder adds only +0.08 once the other evidence is in.
+- Val (no hubness) has the same sign as Kaggle for every removed part except the outside items (val +0.30 without them, Kaggle -0.23): they can only help a query whose answer is a train item, which val does not hold.

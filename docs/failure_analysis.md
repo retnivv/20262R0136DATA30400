@@ -651,6 +651,24 @@
 - 보고서: "Re-tuning the fusion weights and the hubness strength on the new scores did not change the public score beyond ±0.2."
 - 출처: `experiments.md` "Variants of the best file of the new pipeline".
 
+### F56. pseudo label의 이득으로 읽었던 +3.2점은 대부분 후보 깊이(30 → 100) 효과였다 — 해석 정정 (2026-12-16 23시 49분, 노트북 CPU)
+
+- 하려던 것: 보고서 ablation 표에 "pseudo label로 다시 학습한 CE"의 기여를 넣는다. 지금까지는 `teacher_e5_dapt` 0.82405 → `final_e5_dapt` 0.85597(+3.2)을 그 기여로 읽었다.
+- 문제: 두 파일은 CE만 다른 것이 아니다. teacher는 시간을 아끼려고 후보 30개만 채점했고(`TEACHER_DEPTHS=30`), final CE는 100개를 채점했다. 차이에 두 가지가 섞여 있다.
+- 한 일: final CE 점수를 하이브리드 상위 30개로 잘라(`final_ce_e5_dapt_d30`, 새 채점 없음) 같은 설정으로 다시 결합하고 제출했다.
+- 결과(확인, Kaggle public):
+
+| 비교 | 재정렬만 | 최종 방법 전체 |
+|---|---|---|
+| teacher, 깊이 30 | 0.77731 | 0.85376 |
+| final CE(pseudo label), 깊이 30 | 0.78114 (+0.38) | 0.85436 (+0.06) |
+| final CE, 깊이 100 | 0.78859 (+0.75) | 0.88588 (+3.15) |
+
+- 확인된 것: 같은 깊이에서 pseudo label의 이득은 +0.06 ~ +0.38이다. 이 크기는 public 점수의 흔들림(±0.2)과 구분하기 어렵다. BERT 경로(둘 다 깊이 100)의 +0.24 / +0.48과 같은 크기다. +3.2의 거의 전부는 후보를 100개까지 본 효과다.
+- 원인(추정): train 리뷰 증거(날짜 등)는 31~100등에 있던 train 상품을 끌어올릴 수 있다. CE만으로는 그 순위의 상품을 거의 올리지 못한다. 그래서 깊이의 이득이 재정렬만 할 때(+0.75)보다 최종 방법에서(+3.15) 훨씬 크다. 끌어올려진 상품의 원래 순위 분포는 계산하지 않았다.
+- 보고서에 쓸 때: pseudo label은 "작은 이득(+0.1 ~ +0.4)"으로 쓰고, 큰 이득은 후보 깊이와 리뷰 증거의 조합으로 쓴다. `teacher_e5_dapt`와 `final_e5_dapt`를 나란히 놓고 pseudo label 효과라고 쓰지 않는다.
+- 출처: `experiments.md` "Ablations for the report, new pipeline".
+
 ## 보고서 4장 case study 후보 (실제 query 예시는 나중에 뽑기)
 - **성공**: 긴 query(>700 token)에서 이어붙이기 CE는 놓치고 묶음 CE가 맞힌 사례(F14). `outputs/ab/`의 a·b 점수로 뽑을 수 있다.
 - **실패 1 (같은 category 안 혼동)**: 정답과 같은 leaf의 대체 상품이 1등인 사례(F5). 예: 같은 시트의 King / California King 같은 변형.
