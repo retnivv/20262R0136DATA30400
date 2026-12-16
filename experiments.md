@@ -1414,3 +1414,50 @@ Kaggle public scores of the stages of this run (ablation, submitted 2026-12-16 1
 
 - Same stages of the BERT pipeline (2026-12-12 / 13): clean 0.75727, best without hubness 0.85204 (`m9h`), best 0.86927 (`m5a`).
 - Hubness reduction adds 1.33 points on the best settings (1.72 in the BERT pipeline).
+
+## Variants of the best file of the new pipeline, 2026-12-16 11:09 - 11:31 (laptop CPU, user request: more submissions)
+
+Base = `best_e5_dapt` (Kaggle 0.88588). Val = non-memory side; the column "val" is without hubness reduction (the one that can be trusted; see "Bias in val with hubness" above, F46), "val hub" with it (pool = val + test). All files written by `src/probes/fuse_grid.py` (keys `tau`, `lam`, `alt` added), `src/probes/ce_union_ensemble.py` and `src/probes/pipeline_ensemble.py`; logs `outputs/logs/fuse_grid_n_1216.log`, `pipeline_ensemble_1216.log`.
+
+Check first: the base settings recomputed on the laptop (`n0`) differ from the file made on the server in 55 of 19,858 rows (14 rows with another set of ten ids, rank 1 identical everywhere; same val numbers). Cause not examined; floating-point differences between the two machines are the likely one.
+
+Settings of the rule (one change each):
+
+| file | change | val | val hub | same rank-1 as base | Kaggle public | vs base |
+|---|---|---|---|---|---|---|
+| `n0` (= base) | | 0.8215 | 0.8630 | | 0.88588 | |
+| `n3` | review encoder weight 1.0 -> 1.5 | 0.8250 | 0.8650 | 96.0% | 0.88609 | +0.02 |
+| `n4` | review encoder weight 2.0 | 0.8270 | 0.8700 | 93.7% | 0.88417 | -0.17 |
+| `n13` | time weight 0.5 -> 0.75 | 0.8245 | 0.8670 | 93.5% | 0.88568 | -0.02 |
+| `n7` | hubness lam 0.4 | 0.8215 | 0.8560 | 97.2% | 0.88488 | -0.10 |
+| `n8` | hubness lam 0.6 | 0.8215 | 0.8680 | 96.5% | 0.88659 | +0.07 |
+| `n10` | hubness tau 3 | 0.8215 | 0.8890 | 92.8% | 0.88417 | -0.17 |
+| not submitted: `n5` review BM25 weight 0.25, `n6` outside 10, `n11` / `n12` catalog time prior 1.5 / 0.5 | | 0.8190 / 0.8215 / 0.8165 / 0.8135 | 0.8560 / 0.8625 / 0.8585 / 0.8610 | | | |
+
+- No setting moves the score by more than 0.17 in either direction; the settings carried over from the BERT pipeline stay.
+
+Other cross-encoders added to the final one without new scoring (`ce_union_ensemble.py`: per-query z-scores looked up at the new candidates, a candidate the other model did not score gets that model's lowest value; the old pipeline's scores cover 72% of the new candidates, 94% of the first 30):
+
+| file | cross-encoder score | val, CE + hybrid only | val (full rule) | val hub | Kaggle public | vs base |
+|---|---|---|---|---|---|---|
+| base | `final_ce_e5_dapt` | 0.7540 | 0.8215 | 0.8630 | 0.88588 | |
+| `n14` | + 0.25 old `final_ce` | 0.7580 | 0.8215 | 0.8650 | 0.88750 | +0.16 |
+| `n1` | + 0.5 old `final_ce` | 0.7580 | 0.8210 | 0.8600 | 0.88800 | +0.21 |
+| `n2` | + 0.5 old `final_ce` + 0.25 new teacher | 0.7600 | 0.8210 | 0.8580 | 0.88740 | +0.15 |
+| not submitted | + 1.0 old `final_ce`; + 0.5 old teacher; + 0.5 old `final_ce` + 0.5 old teacher | 0.7520; 0.7530; 0.7490 | | | | |
+
+Average of the two complete pipelines (`pipeline_ensemble.py`): each pipeline's final probabilities over its own candidates (best settings, gate), p = (1 - c) p_new + c p_old over the union of the two lists, then the same hubness reduction. Checks: c = 0 gives `n0` and c = 1 gives the submitted `m5a_rme5`, both byte for byte. The val gold is in the new list for 0.9530 of the queries, in the old 0.9355, in the union 0.9650.
+
+| file | c (weight of the old pipeline) | val | val hub | Kaggle public | vs base |
+|---|---|---|---|---|---|
+| `p0` (= base) | 0 | 0.8215 | 0.8630 | 0.88588 | |
+| `p15` | 0.15 | 0.8210 | 0.8650 | 0.88881 | +0.29 |
+| `p25` | 0.25 | 0.8190 | 0.8640 | **0.88981** | +0.39 |
+| `p35` | 0.35 | 0.8175 | 0.8625 | **0.88981** | +0.39 |
+| `p30l6` | 0.3, hubness lam 0.6 | 0.8160 | 0.8660 | **0.88981** | +0.39 |
+| `p50` | 0.5 | 0.8095 | 0.8615 | 0.88850 | +0.26 |
+| `p100` (= `m5a_rme5`) | 1 | 0.7900 | 0.8365 | 0.87048 | -1.54 |
+
+- The public score rises up to c = 0.25 - 0.35 and falls after; val (non-memory side) is flat up to 0.15 and falls after. Val cannot see the memory side, where the old pipeline may add more (not verified).
+- The gain (+0.39) is about two to three times the spread of the single-setting variants above (-0.17 to +0.07); it was read off the public board with five tries of c, so it is optimistic.
+- Cost: the file needs both pipelines (BERT path and e5 + DAPT path of `run_final.sh`) and this script as an extra step; `best_e5_dapt` needs one.

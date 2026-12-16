@@ -692,6 +692,12 @@
   - 남은 일: 최종 제출을 이 파일로 정하면 `run_final.sh` 기본값을 새 경로로 바꾸고 README를 다시 쓴다. Drive에 `state_e5_dapt_full.zip`을 올린다. `intfloat/e5-base` v1에 대한 TA 서면 확인은 아직 없다.
   - ablation 제출(사용자 요청, 2026-12-16 11시 06분): `hybrid_e5` 0.73743 → `final_ce_e5_dapt` 0.78859 → `clean_e5_dapt` 0.81820 → `teacher_e5_dapt` 0.82405 → `final_e5_dapt` 0.85597 → `best_e5_dapt_nohub` 0.87259 → `best_e5_dapt` 0.88588. 표는 `experiments.md`에 있다.
 
+- **추가 시도 (2026-12-16 11시 31분): 최종 파일의 설정 변형과 앙상블을 제출해 봄** (사용자 요청 "이것저것 바꿔보면서 조금 더 영끌… 여러 개 제출해줘")
+  - 규칙 설정 한 가지씩 바꾸기(리뷰 encoder 가중치, 시간 가중치, hubness 세기 6개): Kaggle −0.17 ~ +0.07. 의미 있는 차이가 없다. 설정은 그대로 둔다.
+  - 기존 파이프라인의 CE 점수를 새 CE에 더하기(새로 채점하지 않고 겹치는 후보만): +0.15 ~ +0.21 (최고 `n1` 0.88800).
+  - 두 파이프라인의 최종 확률 평균(`src/probes/pipeline_ensemble.py`): 기존 쪽 비중 0.25~0.35에서 0.88981(+0.39). 비중 0.15는 0.88881, 0.5는 0.88850.
+  - 판단(제안): 이득 +0.39는 public 점수로 고른 값이라 실제보다 크게 보일 수 있다. 또 재현하려면 두 파이프라인을 모두 돌려야 한다. 최종 파일을 `best_e5_dapt`(단일 파이프라인, 0.88588)로 할지 `p25`(앙상블, 0.88981)로 할지는 사용자 결정 대기.
+
 ### TA에게 물을 것 (미해결)
 1. test 리뷰를 라벨 없이 self-training(pseudo-labeling)에 써도 되는지 (D9)
    - **해결 (2026-12-13 15시 35분)**: 과제 PDF 5쪽 Provided Data에 "You may use all provided data during training, including the reviews in test_queries.json."이 있다. 본문과 같은 11.96pt 검정 글씨다(PDF content stream의 글꼴 크기와 색으로 확인. 숨은 글씨는 6쪽의 4.98pt 흰색 두 줄뿐). TA에게 묻지 않아도 된다.

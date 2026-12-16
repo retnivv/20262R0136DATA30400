@@ -639,6 +639,18 @@
 - 보고서: "Starting the cross-encoder from MS MARCO rerankers (MiniLM-L12-v2, ELECTRA-base) did not help after fusion with the first-stage score (pilot, val R@10 0.7015 → 0.6955 / 0.7070), and as ensemble partners they were not better than a second BERT cross-encoder."
 - 출처: `experiments.md` "MS MARCO reranker checkpoints as the cross-encoder start".
 
+### F55. 새 파이프라인 최종 파일의 설정 변형 — 이득 없음 (2026-12-16 11시 31분, 노트북 CPU)
+
+- 하려던 것: `best_e5_dapt`(Kaggle 0.88588)의 결합 설정을 하나씩 바꿔 점수를 더 올린다. 설정은 BERT 파이프라인에서 정한 값을 그대로 가져온 것이라, 새 점수에 맞는 값이 따로 있을 수 있다고 봤다.
+- 한 일(`src/probes/fuse_grid.py`): 리뷰 encoder 가중치 1.5 / 2.0, 시간 가중치 0.75, hubness lam 0.4 / 0.6, tau 3을 각각 제출했다.
+- 결과(확인): 0.88609 / 0.88417 / 0.88568 / 0.88488 / 0.88659 / 0.88417. 기준 대비 −0.17 ~ +0.07.
+- 확인된 것: val(hubness 포함)에서 가장 좋아 보인 tau 3(0.8890, 기준 0.8630)이 Kaggle에서는 −0.17이다. hubness를 넣은 val 숫자는 설정 선택에 쓸 수 없다는 기존 결론(F46)과 같다.
+- 원인(추정): 이 설정들은 BERT 파이프라인에서 이미 Kaggle로 맞춘 값이고, 새 점수에서도 최적 부근이 넓고 평평하다. 변형 파일은 기준과 1등이 93~97% 같아서 움직일 여지가 작다.
+- 부수 결과: 기존 teacher CE를 세 번째 모델로 더하면 val이 내려간다(CE + 하이브리드 0.7540 → 0.7490~0.7530). 제출하지 않았다.
+- 결정: 설정은 바꾸지 않는다.
+- 보고서: "Re-tuning the fusion weights and the hubness strength on the new scores did not change the public score beyond ±0.2."
+- 출처: `experiments.md` "Variants of the best file of the new pipeline".
+
 ## 보고서 4장 case study 후보 (실제 query 예시는 나중에 뽑기)
 - **성공**: 긴 query(>700 token)에서 이어붙이기 CE는 놓치고 묶음 CE가 맞힌 사례(F14). `outputs/ab/`의 a·b 점수로 뽑을 수 있다.
 - **실패 1 (같은 category 안 혼동)**: 정답과 같은 leaf의 대체 상품이 1등인 사례(F5). 예: 같은 시트의 King / California King 같은 변형.
