@@ -58,7 +58,6 @@
 # (title Jaccard >= 0.5) skipped; reviews shuffled before packing, every time a query is used (augmentation);
 # 3 epochs, lr 2e-5 with linear decay to 0 (fixed, the same for both models); val R@10 printed after every
 # epoch (top-30); val then picks the rerank depth (30 / 50 / 100) and the hybrid weight w.
-# Pilots behind each choice: experiments.md.
 #
 # Resuming: run the same command again. A step is skipped when its output is there and newer than its inputs
 # (FORCE=1 redoes everything). A cross-encoder whose training finished on the same candidates / pseudo labels
@@ -77,7 +76,7 @@
 # with what the remaining steps need (pack: candidates, finished scores, pseudo labels, logs; pack_full: also the
 # checkpoint folders with the state of a stopped training). There: python src/pack_state.py unpack <zip>, then the
 # same run_final.sh command.
-# Time on one L4 (measured in the submitted run, experiments.md): bi 1 h 41 min, hyb 7 min, teacher 4 h 39 min
+# Time on one L4 (measured in the submitted run): bi 1 h 41 min, hyb 7 min, teacher 4 h 39 min
 # (depth 30), final 8 h 43 min (3 epochs of ~72 min, val scoring 26 min, test scoring at depth 100 4 h 18 min),
 # rm 32 min, fuse ~4 min for the four versions; dapt 41 min on an 8 GB laptop GPU (RTX 4060; not run on an L4).
 # About 16.5 h in all.

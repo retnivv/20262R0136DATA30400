@@ -4,7 +4,7 @@ Writes outputs/cands/bm25only_{val,test}_scores.npz: the BM25 top-100 of every q
 the chosen BM25 baseline) with ce = hyb = BM25 score and w = 0, so final_fuse.py's meta score is z(BM25). The review
 timestamps (and the other review fields) can then be added with the same two-case rule as in the final method:
 
-  python src/probes/bm25_time_baseline.py
+  python src/analysis/bm25_time_baseline.py
   python src/final_fuse.py --scores bm25only --tag bm25_time --zr_w 0 --time_w 0.5 --time_model mix --hub --primary none
 """
 import argparse

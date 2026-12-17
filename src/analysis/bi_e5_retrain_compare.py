@@ -1,4 +1,4 @@
-"""How close does a second training of the e5 bi-encoder come to the first? (after src/probes/bi_e5_retrain_local.sh)
+"""How close does a second training of the e5 bi-encoder come to the first? (after src/analysis/bi_e5_retrain_local.sh)
 
 first run:  outputs/cands/hybrid_e5_*.npz, outputs/cands/final_ce_e5_dapt_*_scores.npz   (AWS L4, 2026-12-15)
 second run: outputs/re/cands/hybrid_e5_*.npz                                              (laptop RTX 4060)
@@ -11,7 +11,7 @@ second run: outputs/re/cands/hybrid_e5_*.npz                                    
           --check N first scores N stored val pairs again and prints the difference to the stored scores.
   final   compares two submission files (top-10 lists)
 
-usage (repo root): python src/probes/bi_e5_retrain_compare.py cands | score [--check 200] | final A.csv B.csv
+usage (repo root): python src/analysis/bi_e5_retrain_compare.py cands | score [--check 200] | final A.csv B.csv
 """
 import argparse
 import csv

@@ -9,7 +9,7 @@ query -> item label:
   review set:    A = one review,    B = another review of the same set (label 0) or a review of another set (1)
 Review sets are the train queries (val split included, as text only) and the test queries; the project description
 allows the test reviews in training. The pair task keeps the [CLS] pooler trained, which the cross-encoder head
-reads (backbones without a pair task did not start learning in our recipe, F23 / F48).
+reads (backbones without a pair task did not start learning in our recipe).
 
 Output: a BertModel directory (encoder + pooler + tokenizer) that rerank.py / finetune.py take as --init.
 

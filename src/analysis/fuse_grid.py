@@ -1,12 +1,12 @@
 # Several settings of the two-case rule in one run (features are computed once). CPU, about 10 min.
 # The same functions as src/final_fuse.py --rule two_case with --time_model mix; every setting corresponds to
 # final_fuse.py arguments (printed). Hubness tau 2, lam 0.5. Writes outputs/submissions/<id>_<tag>.csv.
-# usage (repo root): python src/probes/fuse_grid.py SCORES OUT_DIR [--dense emb1.npz emb2.npz ...] --set tag:key=val,key=val ...
+# usage (repo root): python src/analysis/fuse_grid.py SCORES OUT_DIR [--dense emb1.npz emb2.npz ...] --set tag:key=val,key=val ...
 #   keys: zr, zd, time, help, len, ver, rate (weights), cat (catalog time prior), gate (none|const|mass), out (outside), p,
 #         tau, lam (hubness reduction; default 2, 0.5), alt (another <name>_{val,test}_scores.npz over the SAME candidates,
-#         e.g. an ensemble written by src/probes/ce_union_ensemble.py; its temperature is fitted on val like the pipeline's)
-#   --dense: chunk-vector caches written by src/probes/review_dense_probe.py --emb_cache (review bi-encoders)
-#   --cat_pred: predicted review time of every catalog item from src/probes/cat_time_models.py (a model fitted on the
+#         its temperature is fitted on val like the pipeline's)
+#   --dense: chunk-vector files of review bi-encoders (src/review_match.py --emb, e.g. outputs/cands/rm_e5_emb.npz)
+#   --cat_pred: predicted review time of every catalog item from another model (an npz file; a model fitted on the
 #               train-split items; its residuals on the val items give the densities) instead of the built-in ridge
 import argparse, sys, time
 import numpy as np

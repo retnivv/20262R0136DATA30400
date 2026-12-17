@@ -1,9 +1,9 @@
 """Train a bi-encoder that tells whether two sets of reviews are about the same item.
 
 Why: about 40% of the test answers are train items, and we hold 5 train reviews of each. The two-case rule
-(src/probes/two_case_probe.py) ranks the train candidates with a review-to-review score. BM25 on the words, and
-the retrieval bi-encoder (trained on review -> item text pairs), both find only part of the matches
-(docs/failure_analysis.md F40). This model is trained for the comparison itself.
+(src/two_case.py) ranks the train candidates with a review-to-review score. BM25 on the words, and
+the retrieval bi-encoder (trained on review -> item text pairs), both find only part of the matches.
+This model is trained for the comparison itself.
 
 Training pairs need no label beyond the grouping of the reviews: the 5 reviews of a train item are shuffled and
 split into 2 + 3 (or 3 + 2) at random in every epoch; the two parts are a positive pair, the parts of the other
@@ -14,8 +14,7 @@ already look-alike products: the model has to tell items of one kind apart, not 
 Both sides are encoded the same way as at test time: whole reviews packed into chunks of <= --c_budget tokens,
 one vector per chunk (finetune.py Retriever, query side), and a set-to-set score from the chunk-pair cosines:
     for each chunk the soft maximum over the chunks of the other set, tau * log(mean(exp(cos / tau))),
-    averaged over the chunks, both directions averaged
-(the `lse` score of src/probes/review_dense_probe.py, which reads the saved checkpoint with --units chunks --agg lse).
+    averaged over the chunks, both directions averaged.
 
 Only the provided train reviews are used; test reviews are not. Held-out check per epoch: the val-split items,
 reviews split 2 + 3 once with a fixed seed, part A must find part B among the 2,000 (R@1 / R@10, both directions).

@@ -14,7 +14,7 @@ Over the candidates the cross-encoder scored (outputs/cands/<scores>_test_scores
      aug (the rule before 2026-12-12, kept for the ablation): one list, meta + rev_w z(BM25 over store + features +
         description with the 5 train reviews appended to each train item).
      Val gold is never a train-split item, so val shows only what a query WITHOUT memory gets; the settings of the
-     memory side (p, zr_w, time_w, rev_w) were picked on the Kaggle public board (docs/decision_log.md D3, D19, D22).
+     memory side (p, zr_w, time_w, rev_w) were picked on the Kaggle public board.
   3. hubness reduction (inverted softmax over the test pool):
         s' = s / tau - lam * log( sum over test queries whose candidates include the item of exp(s / tau) )
      An item that many test queries rank high is pushed down. Train gold items are all distinct; if test was

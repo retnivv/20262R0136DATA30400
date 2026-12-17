@@ -1,8 +1,20 @@
 # 20262R0136DATA30400
 
-DATA304 (2026 Fall) final project: match a group of 5 reviews to the product they describe, out of a 50,000-item catalog. Metric is Recall@10.
+DATA304 (2026 Fall) final project: match a group of 5 reviews to the product they describe, out of a 50,000-item catalog. Metric: Recall@10.
 
-Final submission: `2021190616_final.csv`, Kaggle public Recall@10 **0.88588**. It is written by `run_final.sh` (section "Reproducing the final submission").
+**Final submission: `2021190616_final.csv`, Kaggle public Recall@10 0.88588.** It is written by `run_final.sh`.
+
+## Contents
+
+| path | what |
+|---|---|
+| `run_final.sh` | the final pipeline, all steps, from the raw data to `2021190616_final.csv` |
+| `run_baselines.sh`, `run_finetune.sh` | baselines: BM25, zero-shot dense retrieval, fine-tuning with learning-to-rank |
+| `src/` | the code the three scripts call (table at the end) |
+| `src/analysis/` | ablation files, the baseline without a neural model, the retraining check |
+| `aws_final_cell.py` | one SageMaker notebook cell that calls `run_final.sh` step by step (how the submitted run was started) |
+| `data/` | the provided dataset, gzip-compressed |
+| `llm_logs/` | every GPT-4o mini prompt and output, with the call count |
 
 ## Setup
 
@@ -11,23 +23,13 @@ python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\act
 pip install -r requirements.txt
 ```
 
-The provided dataset is in the repo, gzip-compressed (63 MB instead of 191 MB), and is read as is; nothing to download or unpack:
+The provided dataset is in the repo (`data/catalog.json.gz`, `train_gold.json.gz`, `test_queries.json.gz`, `category_taxonomy.txt`; 63 MB instead of 191 MB) and is read as is. Nothing has to be downloaded or unpacked. The `.gz` files are byte-for-byte the provided JSON files. Every script takes the data folder as an argument (`--data_dir`, default `data`; first argument of the `.sh` scripts).
 
-```
-data/
-  catalog.json.gz
-  train_gold.json.gz
-  test_queries.json.gz
-  category_taxonomy.txt
-```
-
-`--data_dir` (default `data`) can point to another folder; a plain `catalog.json` there is used before `catalog.json.gz`. The `.gz` files are byte-for-byte the provided JSON files (`gzip -dc data/catalog.json.gz | cmp - catalog.json`).
-
-Seeds are fixed to 42 for Python, NumPy and PyTorch (`src/utils.py`, `set_seed`). The submitted run used one NVIDIA L4 (24 GB), torch 2.10.0+cu128, transformers 5.20.2.
+Seeds are fixed to 42 for Python, NumPy, PyTorch and CUDA (`src/utils.py`, `set_seed`). The submitted run used one NVIDIA L4 (24 GB), torch 2.10.0+cu128, transformers 5.20.2.
 
 ## Reproducing the final submission
 
-Two ways. Both end with the same command and write `./2021190616_final.csv`.
+Two ways. Both use the same command and write `./2021190616_final.csv`.
 
 ### A. Quick reproduction from the saved files (CPU, about 8 minutes)
 
@@ -35,30 +37,30 @@ Two ways. Both end with the same command and write `./2021190616_final.csv`.
 2. Unpack it into the repository and run the pipeline:
 
 ```bash
-python src/pack_state.py unpack /path/to/state_e5_dapt_full.zip   # restores the files under outputs/ with their times
+python src/pack_state.py unpack /path/to/state_e5_dapt_full.zip   # restores the files under outputs/
 bash run_final.sh data 2021190616                                # PYTHON=/path/to/python if "python" is not the venv's
 ```
 
-`run_final.sh` skips every step whose output is already there, so only the last step (the score fusion, `src/final_fuse.py`) runs. Checked on 2026-12-17 in a fresh clone on a laptop (7 min 33 s): rank 1 is the same as in the submitted file for all 19,858 queries and 99.7% of the rows are identical; the laptop-made file scored the same 0.88588 on Kaggle. The small difference comes from floating-point sums on another machine. The archive also holds the submitted file itself (`outputs/submissions/2021190616_best_e5_dapt.csv` before the run overwrites it).
+`run_final.sh` skips every step whose output is already there, so only the last step (the score fusion) runs. Checked in a fresh clone on a laptop (2026-12-17, 7 min 33 s): the file scored the same 0.88588 on Kaggle. Compared with the file made on the server, rank 1 is the same for all 19,858 queries and 99.7% of the rows are identical; the rest are floating-point sums on another machine.
 
-What the archive holds:
+The archive holds the outputs of every step:
 
-| file | made by step |
+| file | step |
 |---|---|
 | `outputs/ckpt/dapt_bert/` | `dapt`: start model of the cross-encoders |
 | `outputs/cands/hybrid_e5_{train,val,test}.npz` | `bi` + `hyb`: top-100 candidates with BM25 and bi-encoder scores |
 | `outputs/cands/final_teacher_e5_dapt_{val,test}_scores.npz`, `outputs/pseudo/final_teacher_e5_dapt.json` | `teacher`, `pseudo`: teacher scores and the pseudo labels picked from them |
 | `outputs/ckpt/final_ce_e5_dapt/`, `outputs/cands/final_ce_e5_dapt_{val,test}_scores.npz` | `final`: final cross-encoder and its scores |
 | `outputs/ckpt/rm_e5/`, `outputs/cands/rm_e5_emb.npz` | `rm`: review-to-review encoder and its vectors |
-| `outputs/logs/`, `outputs/submissions/`, `outputs/*_top10.json` | logs and files of the submitted run |
+| `outputs/logs/`, `outputs/submissions/` | logs and Kaggle files of the submitted run |
 
-To compute the scores again from the model weights instead of reading the saved score files (GPU; about 4 h 45 min on an L4 for the cross-encoder at depth 100, plus a few minutes for the review vectors):
+To compute the scores again from the model weights instead of reading the saved score files (GPU, about 4 h 45 min on an L4):
 
 ```bash
 RESCORE=1 bash run_final.sh data 2021190616
 ```
 
-Two checkpoints are **not** in the archive: the bi-encoder `ft_e5_c510` and the teacher cross-encoder `final_teacher_e5_dapt`. They were trained on a SageMaker account that could not be opened any more after 2026-12-15, before they were downloaded. Their outputs are in the archive (the candidate files and the teacher scores / pseudo labels), and nothing after them needs the weights. Both are trained again by the full run below.
+Two checkpoints are not in the archive: the bi-encoder `ft_e5_c510` and the teacher cross-encoder `final_teacher_e5_dapt`. They stayed on a SageMaker instance that could not be opened any more after 2026-12-15. Their outputs are in the archive (candidate files, teacher scores, pseudo labels) and no later step needs the weights. The full run trains both again.
 
 ### B. Full run from scratch (GPU, about 16.5 h on one L4)
 
@@ -67,110 +69,114 @@ bash run_final.sh data 2021190616            # in a clone without the archive
 DRY_RUN=1 bash run_final.sh data 2021190616  # print the commands only
 ```
 
+A step is skipped when its output is there, and a stopped step continues from its last saved state when the same command is run again (options at the top of `run_final.sh`).
+
+Training again does not give bit-identical weights (bfloat16 autocast; GPU kernels are not bit-exact across machines even with seed 42), so a full run ends close to the submitted file, not on it. Measured for the first trained step (2026-12-17, `src/analysis/bi_e5_retrain_local.sh`): the bi-encoder trained again on another GPU with the same command and everything after it recomputed gave Kaggle 0.88478 instead of 0.88588. The exact submitted file comes from way A.
+
+## Method
+
 | step | what | time on an L4 |
 |---|---|---|
-| `dapt` | `bert-base-uncased` trained one more epoch on the provided text only (catalog + train / test reviews; masked language modelling + a same-source pair task; no label) -> `outputs/ckpt/dapt_bert` | 41 min (measured on an 8 GB laptop GPU) |
-| `bi` | bi-encoder `ft_e5_c510` from `intfloat/e5-base`: the 5 reviews packed into chunks of <= 510 tokens (no review is cut), chunk scores pooled by logsumexp; listwise (InfoNCE) loss with in-batch + 3 BM25 hard negatives; best of up to 8 epochs on val | 1 h 41 min |
-| `hyb` | hybrid `0.3 z(BM25) + 0.7 z(bi-encoder)` (weight picked on val), top-100 candidates per query | 7 min |
-| `teacher` | cross-encoder from `dapt_bert`, trained on train only: [review chunk <= 320 tokens, item text], listwise loss over 1 gold + 7 hybrid negatives (3 from ranks 1-10, near-duplicate titles skipped), reviews shuffled every time, 3 epochs; scores the top-30 | 4 h 39 min |
-| `pseudo` | pseudo labels for val + test queries: rank 1 of the teacher, kept when the cross-encoder alone and the hybrid alone agree, the margin over rank 2 reaches the smallest value with >= 90% precision on val, one query per item (`src/pick_pseudo.py`; 4,118 labels) | < 1 min |
-| `final` | the same cross-encoder recipe on train + pseudo labels; val picks the rerank depth (30 / 50 / 100; picked 100) and the hybrid weight | 8 h 43 min |
-| `rm` | review-to-review bi-encoder `rm_e5` from `intfloat/e5-base`: the 5 reviews of a train item split 2 + 3 are a positive pair; then vectors of all review sets (`src/review_match.py`) | 32 min |
-| `fuse` | score fusion on CPU (below) -> four files, the last one copied to `2021190616_final.csv` | 8 min (laptop CPU) |
+| `dapt` | `bert-base-uncased` trained one more epoch on the provided text only (catalog, train and test reviews): masked language modelling + a same-source pair task, no label (`src/dapt_pretrain.py`) | 41 min (8 GB laptop GPU) |
+| `bi` | bi-encoder from `intfloat/e5-base`: the 5 reviews packed into chunks of <= 510 tokens (no review is cut), chunk scores pooled by logsumexp; listwise (InfoNCE) loss with in-batch + 3 BM25 hard negatives; best of up to 8 epochs on val (`src/finetune.py`) | 1 h 41 min |
+| `hyb` | hybrid `0.3 z(BM25) + 0.7 z(bi-encoder)` (weight picked on val), top-100 candidates per query (`src/hybrid.py`) | 7 min |
+| `teacher` | cross-encoder from the `dapt` model, trained on train only: [review chunk <= 320 tokens, item text], listwise loss over 1 gold + 7 hybrid negatives, reviews shuffled every time, 3 epochs (`src/rerank.py`) | 4 h 39 min |
+| `pseudo` | pseudo labels for the unlabelled val / test queries: rank 1 of the teacher, kept when cross-encoder and hybrid agree and the margin over rank 2 reaches the value with >= 90% precision on val, one query per item (`src/pick_pseudo.py`; 4,118 labels) | < 1 min |
+| `final` | the same cross-encoder recipe on train + pseudo labels; val picks the rerank depth (100) and the hybrid weight | 8 h 43 min |
+| `rm` | review-to-review bi-encoder from `intfloat/e5-base`: the 5 reviews of a train item split 2 + 3 are a positive pair (`src/review_match.py`) | 32 min |
+| `fuse` | score fusion on CPU (`src/final_fuse.py`, `src/two_case.py`) -> `2021190616_final.csv` | 8 min (laptop CPU) |
 
-A step is skipped when its output is there, and a stopped step continues from its last saved state when the same command is run again (details and options at the top of `run_final.sh`). `aws_final_cell.py` runs the same script step by step in one SageMaker notebook cell and prints the package versions.
+**Fusion.** `meta = z(cross-encoder) + w z(hybrid)` is the review -> catalog score of a candidate. A test answer can be a train item, and for a train item its 5 train reviews with their fields are known, so the candidates are split in two:
 
-Training again does not give bit-identical weights (bfloat16 autocast, GPU kernels are not bit-exact across machines even with seed 42), so a full run ends close to the submitted file but not on it. Measured for the first trained stage (2026-12-17): the bi-encoder trained again on another GPU with the same command, everything after it recomputed, gave Kaggle 0.88478 instead of 0.88588 (val Recall@10 0.8200 instead of 0.8215; 9.2 of the 10 items per query shared). The exact submitted file comes from way A.
+- train candidates: `meta + 0.5 z(review-to-review BM25) + 1.0 z(review-to-review encoder)` plus `0.5 x` the log-likelihood ratios of the query's review timestamps, helpful votes, review lengths and verified flags under the item's own 5 train reviews;
+- the other candidates: `meta` plus the likelihood ratio of the timestamps under a review time predicted from the item's catalog text (ridge regression on TF-IDF).
 
-### What the fusion does (`src/final_fuse.py`, `src/two_case.py`)
+Each side is turned into probabilities (softmax, temperature fitted on val) and the two lists are merged with a per-query probability that the answer is a train item (estimated from the score distributions of the test and val queries; no label is used). Train items outside the top-100 can still enter through their review scores. The last step is hubness reduction (inverted softmax over the test pool).
 
-`meta = z(cross-encoder) + w z(hybrid)` (`w` picked on val) is the review -> catalog score of a candidate. A test answer can be a train item, and for a train item its 5 train reviews with their fields are known, so the candidates are split in two:
+Val gold items are never train-split items, so val cannot measure the train-item side: the weights of that side were picked on the Kaggle public leaderboard.
 
-- train candidates: `meta + 0.5 z(review-to-review BM25) + 1.0 z(review-to-review encoder)` plus `0.5 x` the log-likelihood ratios of the query's review timestamps, helpful votes, review lengths and verified flags under the item's own 5 train reviews (a product is reviewed within a narrow period, so the timestamps tell which train item a review set belongs to);
-- the other candidates: `meta` plus `1.0 x` the likelihood ratio of the timestamps under a review time predicted from the item's catalog text (ridge regression on TF-IDF).
+## Results (Kaggle public Recall@10)
 
-Each side is turned into probabilities (softmax, temperature fitted on val) and the two lists are merged with a per-query probability that the answer is a train item (`--gate mass`: estimated from how the evidence of the test queries is distributed compared with the val queries, whose answers are never train items; no label is used). Train items that the first stage left outside the top-100 can still enter through their review-memory scores (`--outside 5`). Then hubness reduction (inverted softmax over the test pool, `tau 2`, `lam 0.5`). The four files of one run:
+Every script prints Recall@10 on a fixed 2,000-query validation split of `train_gold.json` (seed 42) and writes `outputs/submissions/2021190616_<name>.csv`.
 
-| file `outputs/submissions/2021190616_<tag>.csv` | what | Kaggle public |
+### Baselines and stages
+
+| method | command | Kaggle |
 |---|---|---|
-| `clean_e5_dapt` | teacher scores, review BM25 + timestamps on the train side, no pseudo labels, no hubness reduction | 0.81820 |
+| BM25 | `bash run_baselines.sh data` | 0.51586 |
+| dense retrieval, zero-shot `bert-base-uncased` (mean of 5 review vectors / reviews joined) | `bash run_baselines.sh data` | 0.01933 / 0.02336 |
+| dense retrieval, zero-shot `intfloat/e5-base` | `python src/dense.py --model intfloat/e5-base --query_mode concat --max_len 256 --name dense_e5v1_zs` | 0.41172 |
+| fine-tuning with learning-to-rank, BERT bi-encoder: pointwise / pairwise / listwise | `bash run_finetune.sh data` | 0.36348 / 0.51616 / 0.55071 |
+| fine-tuned e5 bi-encoder alone | step `bi` (`src/analysis/bi_e5_retrain_local.sh` also writes its test top-10) | 0.68345 |
+| BM25 + fine-tuned e5 bi-encoder (hybrid) | step `hyb` | 0.73743 |
+| + cross-encoder reranking | step `final`, before the fusion with the train reviews | 0.78859 |
+| BM25 + review timestamps, no neural model | `python src/analysis/bm25_time_baseline.py`, then `python src/final_fuse.py --scores bm25only --tag bm25_time --time_model mix --hub 2:0.5 --primary none --zr_w 0 --time_w 0.5` | 0.63510 |
+| **final method** | `bash run_final.sh data 2021190616` | **0.88588** |
+
+`run_finetune.sh` trains the three ranking losses on the same batches (`src/finetune.py --loss`): `pointwise` is BCE on every (query, item) score, `pairwise` a hinge loss between the gold item and each negative, `listwise` InfoNCE over the gold item and all negatives. Negatives are the other queries' gold items in the batch plus 3 hard negatives from the BM25 top-30.
+
+The same pipeline from `bert-base-uncased` only: `RETRIEVER=bert CE_INIT=bert TEACHER_DEPTHS="30 50 100" bash run_final.sh data 2021190616` (its hybrid stage: 0.67187).
+
+### Files written by one run of `run_final.sh`
+
+| file `outputs/submissions/2021190616_<tag>.csv` | what | Kaggle |
+|---|---|---|
+| `clean_e5_dapt` | teacher cross-encoder, review BM25 + timestamps on the train side, no pseudo labels, no hubness reduction | 0.81820 |
 | `teacher_e5_dapt` | + hubness reduction | 0.82405 |
 | `final_e5_dapt` | final cross-encoder (pseudo labels, depth 100), same rule | 0.85597 |
-| `best_e5_dapt` = `2021190616_final.csv` | + review encoder, other review fields, catalog time, per-query gate | **0.88588** |
+| `best_e5_dapt` = `2021190616_final.csv` | + review encoder, other review fields, catalog time, per-query probability | **0.88588** |
 
-Val gold items are never train-split items, so val cannot measure the train-item side: the weights of that side were picked on the Kaggle public board (`docs/decision_log.md`).
+### Ablation: one part left out of the final method
 
-## Baselines and earlier stages
+After way A or B, `src/analysis/fuse_grid.py` writes one file per setting (CPU, about 10 min):
 
-Each script prints Recall@1/@10 on a fixed 2,000-query validation split taken from `train_gold.json` (seed 42), then writes `outputs/submissions/<studentID>_<name>.csv` (Kaggle file) and `outputs/<name>_{val,test}_top10.json` (top-10 lists for error analysis). All runs with their validation and Kaggle scores are in `experiments.md`.
+```bash
+BEST=zd=1,help=0.5,len=0.5,ver=0.5,cat=1,gate=mass,out=5
+python src/analysis/fuse_grid.py final_ce_e5_dapt outputs --dense outputs/cands/rm_e5_emb.npz \
+  --set ab_full:$BEST ab_notime:$BEST,time=0 ab_nofields:$BEST,help=0,len=0,ver=0
+```
 
-| method | command | Kaggle public |
-|---|---|---|
-| BM25 | `python src/bm25.py --data_dir data --query_mode log --k1 3.0 --b 1.0` | 0.51586 |
-| dense retrieval, zero-shot `bert-base-uncased` | `python src/dense.py --data_dir data --query_mode mean` (`concat`: 0.02336) | 0.01933 |
-| dense retrieval, zero-shot `intfloat/e5-base` | `python src/dense.py --data_dir data --model intfloat/e5-base --query_mode concat --max_len 256 --name dense_e5v1_zs` | 0.41172 |
-| fine-tuning with learning-to-rank, BERT bi-encoder | `bash run_finetune.sh data` (pointwise / pairwise / listwise with 3 BM25 hard negatives) | 0.36348 / 0.51616 / 0.55071 |
-| fine-tuned e5 bi-encoder alone | step `bi` of `run_final.sh` (score of the 2026-12-17 retraining, `src/probes/bi_e5_retrain_local.sh`) | 0.68345 |
-| BM25 + fine-tuned e5 bi-encoder (hybrid) | step `hyb` | 0.73743 |
-| + cross-encoder reranking | step `final`, no train-review rule | 0.78859 |
-| BM25 + review timestamps, no neural model | `python src/probes/bm25_time_baseline.py`, then `python src/final_fuse.py --scores bm25only --tag bm25_time --time_model mix --hub 2:0.5 --primary none --zr_w 0 --time_w 0.5` | 0.63510 |
-| final method | `bash run_final.sh data 2021190616` | **0.88588** |
+| removed part | keys changed | Kaggle | vs full |
+|---|---|---|---|
+| nothing | | 0.88588 | |
+| review timestamps | `time=0` | 0.85718 | -2.87 |
+| helpful votes, review length, verified purchase | `help=0,len=0,ver=0` | 0.87370 | -1.22 |
+| time predicted from the catalog text | `cat=0` | 0.88246 | -0.34 |
+| all review fields other than the text | the three above | 0.82395 | -6.19 |
+| review-to-review bi-encoder | `zd=0` | 0.88165 | -0.42 |
+| review-to-review BM25 | `zr=0` | 0.88357 | -0.23 |
+| per-query probability (constant 0.5 instead) | `gate=none` | 0.87793 | -0.80 |
+| train items from outside the top-100 | `out=0` | 0.88357 | -0.23 |
+| hubness reduction | file `2021190616_best_e5_dapt_nohub.csv` of `run_final.sh` | 0.87259 | -1.33 |
 
-`bash run_baselines.sh data` runs the EDA, BM25 and the zero-shot BERT rows; `python src/dense.py ... --limit 100` runs on a tiny subset to check the code on CPU.
+## Source files
 
-### Fine-tuning with learning-to-rank (`src/finetune.py`)
-
-Batches hold each query's gold item, the other queries' gold items (in-batch negatives) and `--n_neg` hard negatives sampled from the top-30 wrong items of BM25. `--loss` picks the objective:
-
-| loss | objective |
+| file | what |
 |---|---|
-| `pointwise` | BCE on every (query, item) score, gold = 1, negatives = 0 |
-| `pairwise` | hinge: gold score must exceed each negative by `--margin` |
-| `listwise` | InfoNCE: softmax over gold + negatives with temperature `--tau` |
-
-`--patience N` turns on early stopping: val Recall@10 is checked after every epoch, training stops after N epochs without improvement, and the best epoch is saved to `outputs/ckpt/<name>/` and used for the test predictions.
-
-### Earlier pipelines (kept for the ablations in the report)
-
-- `python src/hybrid.py --ckpt outputs/ckpt/ft_bert_listwise_neg3_ep8` and `python src/rerank.py --epochs 2 --eval_every_epoch`: BM25 + fine-tuned BERT hybrid (0.67982) and a BERT cross-encoder on its top-30 (0.71376).
-- `bash run_self_train.sh data`: self-training loop with pseudo labels on the unlabelled val / test reviews (`src/self_train.py`; 0.72575).
-- `RETRIEVER=bert CE_INIT=bert TEACHER_DEPTHS="30 50 100" bash run_final.sh data 2021190616`: the final pipeline from `bert-base-uncased` only (best file 0.86927 on 2026-12-13). `bash run_tta.sh data 2021190616` averages a second review order on top of it.
-- `src/probes/`: one-off checks and pilots behind the choices (each is referenced from `experiments.md` or `docs/failure_analysis.md`); `src/probes/fuse_grid.py` makes the ablation files of the fusion.
-
-## Files
-
-| path | what |
-|---|---|
-| `run_final.sh` | final pipeline, all steps (`aws_final_cell.py` calls it) |
 | `src/utils.py` | data loading, seeds, val split, Recall@k, submission writer |
-| `src/bm25.py` | sparse BM25 over title + store + features + description |
+| `src/bm25.py` | BM25 over title + store + features + description |
 | `src/dense.py` | zero-shot bi-encoder retrieval |
 | `src/finetune.py` | bi-encoder fine-tuning with pointwise / pairwise / listwise ranking losses |
 | `src/hybrid.py` | BM25 + bi-encoder fusion, candidate export |
 | `src/dapt_pretrain.py` | one more pretraining epoch of `bert-base-uncased` on the provided text |
 | `src/rerank.py` | cross-encoder training and reranking of the hybrid candidates |
-| `src/pick_pseudo.py` | pseudo labels from one cross-encoder run |
-| `src/review_match.py` | review-to-review bi-encoder for the two-case rule |
-| `src/final_fuse.py`, `src/two_case.py` | score fusion: two-case rule with the train reviews as a memory, per-query gate, hubness reduction, Kaggle files |
+| `src/pick_pseudo.py`, `src/self_train.py`, `src/pseudo_label_analysis.py` | pseudo-label selection |
+| `src/review_match.py` | review-to-review bi-encoder |
+| `src/final_fuse.py`, `src/two_case.py` | score fusion and Kaggle files |
 | `src/pack_state.py` | pack / unpack the files of a run (the Google Drive archive) |
-| `src/self_train.py`, `src/pseudo_label_analysis.py`, `run_self_train.sh`, `run_tta.sh`, `run_finetune.sh`, `run_baselines.sh` | earlier pipelines and baselines |
-| `src/eda.py`, `docs/eda.md` | dataset statistics, plots and findings |
-| `experiments.md` | all runs with validation / Kaggle scores |
-| `docs/decision_log.md`, `docs/failure_analysis.md` | why each choice was made; what did not work |
-| `llm_logs/` | every GPT-4o mini prompt and output, with the call count |
-
-On SageMaker, packages and `~/.cache` are wiped when the notebook stops, so keep the model cache inside the persistent folder (`export HF_HOME=/home/ec2-user/SageMaker/hf`).
+| `src/eda.py` | dataset statistics and plots |
+| `src/gpt_synth_reviews.py` | the GPT-4o mini pilot (see "LLM usage") |
 
 ## Pretrained models
 
-Only checkpoints whose training data is documented and that were not trained on Amazon data for retrieval / QA are used (course rule + TA answers).
+Only checkpoints whose training data is documented and that were not trained on Amazon data for retrieval / QA are used.
 
 | checkpoint | used for | training data (source) |
 |---|---|---|
 | `bert-base-uncased` | start of the cross-encoders (through the `dapt` step) | BookCorpus + English Wikipedia, masked language modelling + next sentence prediction (model card) |
 | `intfloat/e5-base` (v1) | start of the bi-encoder and of the review-to-review encoder | initialised from `bert-base-uncased`; contrastive pretraining on CCPairs (Wikipedia, Reddit, Common Crawl web pages, StackExchange, S2ORC, news, and smaller QA collections), then supervised training on NLI, MS MARCO passage ranking and NQ. The model card refers to the paper for the training details: Wang et al., "Text Embeddings by Weakly-Supervised Contrastive Pre-training", arXiv:2212.03533 (Sections 3, 4.2, 5.1 and Appendix A). No Amazon dataset is among the training data. |
 
-`intfloat/e5-base-v2` is not used: its training data is not documented (TA answer, 2026-11-13). Early experiments with it were discarded and are not part of any reported result.
+`intfloat/e5-base-v2` is not used: its training data is not documented.
 
 ## LLM usage
 

@@ -8,9 +8,9 @@
 # training: --out_dir outputs/re (nothing of the first run is overwritten), --eval_bs 128 (8 GB GPU), and no
 # --skip_test (the exact dense top-10 of the test queries is written too). Then hybrid.py as in step hyb.
 # Outputs: outputs/re/ckpt/ft_e5_c510, outputs/re/cands/hybrid_e5_{val,test,train}.npz, outputs/re/logs.
-# Compare with the first run: python src/probes/bi_e5_retrain_compare.py
+# Compare with the first run: python src/analysis/bi_e5_retrain_compare.py
 # Stops the job if the GPU stays at >= 93 C for 3 minutes. Run again to continue a stopped training (--resume).
-# usage: bash src/probes/bi_e5_retrain_local.sh      (PYTHON=... picks the interpreter)
+# usage: bash src/analysis/bi_e5_retrain_local.sh      (PYTHON=... picks the interpreter)
 set -o pipefail
 cd "$(dirname "$0")/../.."
 PY=${PYTHON:-python}
