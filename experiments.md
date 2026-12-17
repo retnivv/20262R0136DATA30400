@@ -1544,3 +1544,72 @@ Reading:
 - The gate adds +0.80 / +0.88; without it rank 1 is a train item for 81.5% of the test queries (59.8% with it; train items are 40% of the catalog).
 - The two review-to-review text scores overlap: -0.23 and -0.42 one at a time, -0.78 together; in the cumulative order the bi-encoder adds only +0.08 once the other evidence is in.
 - Val (no hubness) has the same sign as Kaggle for every removed part except the outside items (val +0.30 without them, Kaggle -0.23): they can only help a query whose answer is a train item, which val does not hold.
+
+### More baselines and one more removed part (2026-12-17 00:01 - 00:12; laptop, GPU 2 min for the zero-shot row)
+
+| file | method | val R@10 (no hubness) | Kaggle |
+|---|---|---|---|
+| `dense_e5v1_zs` | `intfloat/e5-base` zero-shot, exact dense search (`src/dense.py --model intfloat/e5-base --query_mode concat --max_len 256`, 5 reviews joined; out dir `outputs/bi`) | 0.3970 | 0.41172 |
+| `bm25_rule` | BM25 top-100 + the whole rule without any neural model (`fuse_grid.py bm25only ... help=0.5,len=0.5,ver=0.5,cat=1,gate=mass,out=5`, hubness tau 2 lam 0.5) | 0.5515 | 0.75244 |
+| `bm25_rule_zd` | same + review-to-review bi-encoder (`zd=1`) | 0.5645 | 0.76855 |
+| `ab_noce` | final method without the cross-encoder: best settings on the hybrid score alone (`hybrid_e5_noce_*_scores.npz`: ce = hyb, w = 0; temperature 0.7) | 0.7880 | 0.85980 (-2.61 vs full) |
+
+Log `outputs/logs/fuse_grid_ab_noce_1217.log`, `outputs/bi/logs/dense_e5v1_zs.log`.
+
+- Zero-shot e5-base (0.41172) is far above zero-shot BERT (0.02336) and below BM25 (0.51586); fine-tuning lifts it to 0.68929 (ranked inside the hybrid top-100).
+- BM25 with the review-memory rule and no neural model reaches 0.75244: above the BM25 + e5 hybrid (0.73743) and close to the cross-encoder rerank without train reviews (0.78859). Ladder without a neural model: 0.51586 (BM25) -> 0.63510 (+ timestamps) -> 0.66733 (+ catalog time prior, review BM25) -> 0.75244 (+ helpful votes / length / verified, gate, outside items, hubness).
+- The neural models (bi-encoder + cross-encoder) are worth 0.88588 - 0.75244 = +13.3 on top of the rule; the cross-encoder alone +2.61 (0.85980 -> 0.88588).
+- An exact dense search with the fine-tuned e5 bi-encoder on the test queries cannot be run: the checkpoint `ft_e5_c510` (and `final_teacher_e5_dapt`) stayed on the first server (its account answers "access denied" since 2026-12-15, see above); none of the state zips holds it (`unzip -l`: checkpoints present are `dapt_bert`, `final_ce_e5_dapt`, `rm_e5`). The candidate files `hybrid_e5_{val,test,train}.npz` and the teacher scores are held. Update 2026-12-17 15:20: the bi-encoder was trained again on the laptop, see the next section.
+
+## Reproduction check: e5 bi-encoder trained again on another GPU (2026-12-17 10:55 - 15:19, laptop RTX 4060 8 GB)
+
+Why: the first bi-encoder checkpoint `ft_e5_c510` stayed on the first server. Question: when the bi-encoder is trained again from scratch with the submitted command, does the pipeline end at the same result?
+
+- Runner `src/probes/bi_e5_retrain_local.sh`: the `bi` step of `run_final.sh` (RETRIEVER=e5; `finetune.py --model intfloat/e5-base --loss listwise --n_neg 3 --neg_source bm25 --epochs 8 --patience 2 --query_mode chunks --c_budget 510 --grad_ckpt --eval_hybrid --eval_bs 128`, seed 42) + `hybrid.py`, out dir `outputs/re` (nothing of the first run overwritten), without `--skip_test` so the exact dense test top-10 is written. Training 10:55 - 13:49 (2 h 54 min; L4: 1 h 41 min), candidates 13:49 - 14:04.
+- Not bit-identical: bfloat16 autocast on a different GPU (loss at step 50: 3.1405 vs 3.1375 on the server). Same early stop (after epoch 5) and same best epoch (3); val R@10 per epoch 0.6170 / 0.6370 / 0.6465 / 0.6180 / 0.6305 (first run 0.6015 / 0.6325 / 0.6370 / 0.6265 / 0.6285).
+- Later stages (`src/probes/bi_e5_retrain_compare.py`): the held final cross-encoder `final_ce_e5_dapt` scores the new candidates (stored scores reused for the 91.8% of pairs that are in both lists, 163,409 new test pairs and 17,086 new val pairs scored on the laptop, 14:05 - 15:13), then the same fusion settings (`fuse_grid.py final_ce_e5_dapt outputs/re --dense outputs/cands/rm_e5_emb.npz --set re_best:zd=1,help=0.5,len=0.5,ver=0.5,cat=1,gate=mass,out=5`). Scorer check: 200 stored val pairs scored again, mean |difference| 0.0037, max 0.0625 (score std 2.50).
+- Not trained again: teacher, pseudo labels, final cross-encoder, review encoder (their held outputs come from the first run's candidates).
+
+| stage (val, 2,000 queries) | first run (server) | trained again (laptop) |
+|---|---|---|
+| bi-encoder alone R@10 / R@100 | 0.6370 / - | 0.6465 / 0.9155 |
+| hybrid, alpha picked on val | 0.3 | 0.3 |
+| hybrid R@10 / R@30 / R@100 | 0.7085 / 0.8505 / 0.9530 | 0.7170 / 0.8555 / 0.9495 |
+| final CE alone R@10 | 0.6955 | 0.6950 |
+| final CE + 1.0 hybrid R@10 | 0.7540 | 0.7520 |
+| full method R@10, no hubness / with hubness (inflated) | 0.8215 / 0.8630 | 0.8200 / 0.8630 |
+| test: rank-1 is a train item / train items in top-10 | 0.598 / 2.30 | 0.600 / 2.31 |
+
+| test lists, trained again vs first run (19,858 queries) | rank 1 identical | shared items in top-10 | identical top-10 sets |
+|---|---|---|---|
+| hybrid candidates (top-100: 91.8 of 100 shared) | 85.1% | 8.81 | 23.3% |
+| final CE + hybrid (`final_ce_e5_dapt`) | 92.4% | 9.21 | 40.9% |
+| full method (`re_best` vs `ab_full` = `best_e5_dapt`) | 95.1% | 9.23 | 41.0% |
+| full method without hubness | 94.0% | 9.24 | 41.8% |
+
+Files: `outputs/re/ckpt/ft_e5_c510` (419 MB), `outputs/re/cands/hybrid_e5_{val,test,train}.npz`, `outputs/re/cands/final_ce_e5_dapt_{val,test}_scores.npz`, `outputs/re/submissions/2021190616_{ft_e5_c510,hybrid_e5,final_ce_e5_dapt,re_best,re_nohub}.csv`. Logs `outputs/re_runner.log`, `outputs/re/logs/{ft_e5_c510,hybrid_e5,compare_score,fuse_grid_re_1217}.log`.
+
+- Reading: every val number of the second run is within 1 point of the first run (full method 0.8200 vs 0.8215), although the lists are not the same (about 9.2 of 10 items shared, rank 1 the same for 95% of the queries). The later stages pull the two runs together: rank-1 agreement 85% (candidates) -> 92% (rerank) -> 95% (full method).
+- Kaggle public scores of the second run's files (submitted 2026-12-17 17:07, user approved):
+
+| file (`outputs/re/submissions/2021190616_*.csv`) | stage | first run | trained again | difference |
+|---|---|---|---|---|
+| `ft_e5_c510` | bi-encoder alone, exact search over the 50,000 items | 0.68929 (approximation: ranked inside the hybrid top-100) | 0.68345 | -0.58 |
+| `hybrid_e5` | BM25 + bi-encoder, alpha 0.3 | 0.73743 | 0.73864 | +0.12 |
+| `final_ce_e5_dapt` | final cross-encoder + 1.0 hybrid, depth 100 | 0.78859 | 0.78708 | -0.15 |
+| `re_best` | full method | 0.88588 | 0.88478 | -0.11 |
+
+- From the hybrid stage on, the two runs differ by 0.11 - 0.15 points on Kaggle, inside the noise of the public board (about 0.2). The dense-alone row compares an exact search (second run) with an approximation (first run), so its difference is not a clean comparison; 0.68345 is the exact dense-alone number.
+- What this does not cover: the teacher, the pseudo labels, the final cross-encoder and the review encoder were not trained again. The quick reproduction path does not need the teacher checkpoint: its only outputs used later are the pseudo labels (`outputs/pseudo/final_teacher_e5_dapt.json`, held) and the final cross-encoder records the hashes of the candidates and pseudo labels it was trained on (`train_done.json`: cands `d24e8974...`, pseudo `279a3c72...`, both equal to the held files). The second run's candidates have another hash (`a3235897...`), so `run_final.sh` would train the final cross-encoder again if they replaced the held ones: the quick path starts from the held candidate files.
+
+## Final choice and quick reproduction test (2026-12-17 17:15 - 17:25, laptop CPU)
+
+Final submission (user decision, 2026-12-17): `best_e5_dapt`, Kaggle public 0.88588, the single new pipeline. Not chosen: `p25` (0.88981), the probability average with the old BERT pipeline (weight picked on the public board, needs both pipelines).
+
+`run_final.sh` defaults now are the submitted run (`RETRIEVER=e5 CE_INIT=dapt TEACHER_DEPTHS=30`); the best file is copied to `./2021190616_final.csv`. New option `RESCORE=1` (scores again from the final cross-encoder's checkpoint and writes the review vectors again; not run end to end yet).
+
+Test of the quick path: `git clone` of the repository (HEAD `3c3aee3` + the changed `run_final.sh`) into a scratch folder, `python src/pack_state.py unpack state_e5_dapt_full.zip`, `bash run_final.sh data 2021190616`.
+
+- Steps `dapt bi hyb teacher pseudo final rm` skipped, the four fusions ran: 17:17:09 - 17:24:42 (7 min 33 s; the best version 5 min).
+- Val R@10 as on the server: clean 0.7625, teacher 0.7720, final 0.7855, best 0.8215 / 0.8630 (no hubness / tau 2 lam 0.5).
+- `2021190616_final.csv` vs the server-made submitted file `2021190616_best_e5_dapt.csv`: rank 1 identical 100.0%, identical top-10 sets 99.9%, identical rows 99.7%; byte-identical to the laptop-made `ab_full` (Kaggle 0.88588, the same score as the server file). `final_e5_dapt` and `teacher_e5_dapt`: byte-identical to the server files; `clean_e5_dapt` and `best_e5_dapt`: not byte-identical.

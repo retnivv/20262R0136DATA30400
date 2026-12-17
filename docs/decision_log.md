@@ -706,6 +706,29 @@
   - 해석 정정(F56): pseudo label의 이득은 같은 깊이에서 +0.06 ~ +0.38뿐이다. 전에 +3.2로 읽은 차이는 후보 깊이 30 → 100의 효과다.
   - 모두 이미 있는 점수 파일로 만든 것이고 새 학습은 없다. 표는 `experiments.md` "Ablations for the report, new pipeline".
 
+- **baseline 추가와 checkpoint 확인 (2026-12-17 00시 12분)** (사용자 요청 "베이스라인 더 돌릴 건 없나? 있으면 돌려주고 제출까지 해줘")
+  - 제출: e5-base zero-shot dense 0.41172, BM25 + 규칙 전체(신경망 없음) 0.75244, 거기에 리뷰 encoder 추가 0.76855, 최종 방법에서 CE만 뺀 것 0.85980(−2.61).
+  - 확인된 사실: e5 bi-encoder checkpoint `ft_e5_c510`과 teacher CE checkpoint `final_teacher_e5_dapt`는 어느 zip에도 없다. 첫 서버(`ku-bda-11`, 접속 불가)에만 있다. 가진 것은 `dapt_bert`, `final_ce_e5_dapt`, `rm_e5` checkpoint와 후보 파일 `hybrid_e5_*.npz`, teacher 점수, pseudo label이다.
+  - 영향: 빠른 재현 경로는 "후보 파일 → final CE 채점 → 리뷰 encoder → 결합"부터만 가능하다. bi-encoder와 teacher 단계는 전체 재현(`run_final.sh`로 처음부터 학습)으로만 다시 만들 수 있고, 다시 학습한 가중치는 원래 것과 완전히 같지 않을 수 있다. README에 이 범위를 그대로 적는다(제안, 사용자 확인 대기). BERT 경로도 같은 상태다(`ft_bert_c510`이 옛 계정에만 있음).
+  - fine-tuned e5의 정확한 dense 단독 점수는 그래서 구할 수 없다. 보고서에는 하이브리드 상위 100개 안에서 순위를 매긴 값(0.68929)을 각주와 함께 쓴다.
+
+- **e5 bi-encoder를 노트북에서 다시 학습해 재현 확인 (2026-12-17 15시 20분)** (사용자 요청 "노트북으로 바로 돌려줘. 그리고 이걸로도 재현 되는지 비교해줘")
+  - 한 일: `run_final.sh`의 `bi` 단계와 같은 명령으로 노트북 RTX 4060에서 처음부터 학습(2시간 54분), 하이브리드 후보 생성, 가진 final CE checkpoint로 새 후보 채점, 같은 설정으로 결합. 결과는 전부 `outputs/re/`에 따로 두었다.
+  - 확인된 사실: 가중치는 완전히 같지 않다(다른 GPU, bfloat16). val 점수는 모든 단계에서 1점 안쪽으로 같다(전체 방법 0.8200 vs 0.8215, hubness 포함 0.8630 = 0.8630). test 목록은 top-10 중 9.23개가 같고 1위는 95.1%가 같다.
+  - 한계: teacher, pseudo label, final CE, 리뷰 encoder는 다시 학습하지 않았다. 이들은 첫 실행의 후보에서 만들어진 것이다. 따라서 "bi-encoder를 다시 학습해도 결과가 유지된다"까지만 확인했다.
+  - 영향: 빠른 재현 경로에 넣을 bi-encoder checkpoint가 생겼다(`outputs/re/ckpt/ft_e5_c510`, 419 MB). 다만 이 checkpoint는 제출 파일을 만든 것과 다른 가중치다. README에는 (a) 제출 파일 그대로 = 보관한 후보 파일에서 시작, (b) 처음부터 = 다시 학습하면 val 기준 1점 안쪽으로 같은 결과, 두 가지를 구분해 적는다(제안, 사용자 확인 대기).
+  - Kaggle (2026-12-17 17시 07분 제출, 사용자 승인 "제출해줘"): bi-encoder 단독(정확한 검색) 0.68345, 하이브리드 0.73864(첫 실행 0.73743), final CE + 하이브리드 0.78708(0.78859), 전체 방법 0.88478(0.88588). 하이브리드 단계부터는 차이가 0.11~0.15점으로 public 보드 흔들림(약 0.2) 안이다.
+  - teacher checkpoint는 빠른 재현에 필요 없다(확인): teacher가 뒤 단계에 넘기는 것은 pseudo label 파일뿐이고 그 파일을 갖고 있다. final CE의 `train_done.json`에 적힌 후보·pseudo label hash가 가진 파일과 같아서 `run_final.sh`는 학습을 건너뛰고 채점만 한다. 반대로 다시 학습한 bi-encoder의 후보는 hash가 달라서, 그것으로 바꾸면 final CE를 다시 학습하게 된다. 그래서 빠른 재현은 보관한 후보 파일에서 시작한다.
+
+### D43. 최종 제출은 A(`best_e5_dapt`, 0.88588)로 한다 — 사용자 결정 (2026-12-17 17시 25분)
+
+- 결정(사용자 "A로 가자"): 새 파이프라인 하나로 만든 `best_e5_dapt`(Kaggle public 0.88588, val 0.8215)를 최종 파일로 한다. B(`p25`, 0.88981)는 쓰지 않는다.
+- 이유(작성자가 권한 근거): B의 가중치는 public 보드에서 5개 중 고른 값이라 +0.39점이 private에서도 유지될지 알 수 없다(public 흔들림 약 0.2). B는 예전 BERT 파이프라인까지 재현해야 해서 재현 경로가 두 배다. A는 `run_final.sh` 하나가 만드는 파일이다.
+- 한 일: `run_final.sh` 기본값을 제출한 실행의 설정으로 바꿨다(`RETRIEVER=e5`, `CE_INIT=dapt`, `TEACHER_DEPTHS=30`). 마지막에 best 파일을 `./2021190616_final.csv`로 복사한다. `RESCORE=1` 옵션 추가(가진 checkpoint로 다시 채점). 예전 BERT 경로는 환경변수로 그대로 돌릴 수 있고 `aws_one_cell.py`에는 그 값을 명시했다. README를 새 경로 기준으로 다시 썼다.
+- 확인: 새로 clone한 폴더에 zip만 풀고 `bash run_final.sh data 2021190616`을 돌리면 7분 33초에 끝난다. 결과는 서버에서 만든 제출 파일과 1위가 전부 같고 행의 99.7%가 같다. 노트북에서 만든 같은 파일이 Kaggle에서 같은 0.88588을 받았다.
+- 재현 요구 범위(과제 PDF 7쪽 Code Submission, 2026-12-17 다시 읽음): "The repository must contain everything needed to reproduce the final results corresponding to your best Kaggle score", "executable without any modification", 큰 중간 파일·모델은 외부 링크 허용. baseline 코드에 대한 요구 문장은 없다. baseline은 명령과 점수를 README 표로 남기는 것으로 한다(checkpoint는 올리지 않음).
+- 남은 위험(작성자 판단): (1) "best Kaggle score"를 글자 그대로 읽으면 public 최고점은 B(0.88981)다. Kaggle에서 최종 제출을 직접 고르지 않으면 public 최고점 파일이 자동으로 뽑힐 수 있으므로, `2021190616_final.csv`를 제출하고 Submissions 화면에서 최종으로 선택해야 한다(사용자 할 일). (2) `intfloat/e5-base` v1은 글로 된 TA 확인이 아직 없다. (3) Drive 링크가 아직 README에 없다(zip 업로드는 사용자 할 일). (4) `RESCORE=1` 경로는 끝까지 돌려 본 적이 없다(표본 200쌍만 확인).
+
 ### TA에게 물을 것 (미해결)
 1. test 리뷰를 라벨 없이 self-training(pseudo-labeling)에 써도 되는지 (D9)
    - **해결 (2026-12-13 15시 35분)**: 과제 PDF 5쪽 Provided Data에 "You may use all provided data during training, including the reviews in test_queries.json."이 있다. 본문과 같은 11.96pt 검정 글씨다(PDF content stream의 글꼴 크기와 색으로 확인. 숨은 글씨는 6쪽의 4.98pt 흰색 두 줄뿐). TA에게 묻지 않아도 된다.

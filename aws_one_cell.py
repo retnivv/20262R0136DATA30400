@@ -181,7 +181,10 @@ if RUN_BI_C510:
     jobs.append(("run_bi_c510", f"PYTHON={sys.executable} BI_SHUF={int(BI_SHUF)} CE_ARMS='{CE_ARMS}' "
                                 f"bash run_bi_c510.sh {DATA} '{C510_STAGES}'"))
 if RUN_FINAL:
-    jobs.append(("run_final", f"PYTHON={sys.executable} BI_SHUF={int(BI_SHUF)} CE_EPOCHS={CE_EPOCHS} HUB='{HUB}' "
+    # this cell is the 12-11 run from bert-base-uncased; run_final.sh's defaults are now the e5 + dapt run
+    # (aws_final_cell.py), so the BERT path is named here
+    jobs.append(("run_final", f"PYTHON={sys.executable} RETRIEVER=bert CE_INIT=bert TEACHER_DEPTHS='{DEPTHS}' "
+                              f"BI_SHUF={int(BI_SHUF)} CE_EPOCHS={CE_EPOCHS} HUB='{HUB}' "
                               f"PRIMARY={PRIMARY} DEPTHS='{DEPTHS}' bash run_final.sh {DATA} {STUDENT_ID} '{FINAL_STEPS}'"))
 if RUN_TTA:
     jobs.append(("run_tta", f"PYTHON={sys.executable} CES='{TTA_CES}' K={TTA_K} HUB='2:0.5 4:0.5' PRIMARY=2:0.5 "
