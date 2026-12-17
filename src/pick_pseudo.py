@@ -17,10 +17,11 @@ from pathlib import Path
 import numpy as np
 
 from self_train import pick_pseudo
-from utils import load_data, train_val_split
+from utils import load_data, set_seed, train_val_split
 
 
 def main(args):
+    set_seed()
     out = Path(args.out_dir)
     catalog, train, test = load_data(args.data_dir)
     _, val = train_val_split(train)

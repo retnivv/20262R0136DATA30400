@@ -40,7 +40,7 @@ import numpy as np
 
 from bm25 import BM25
 from two_case import CatalogTime, FieldModel, Gate, TimeModel, lsm, memory_features, review_times, two_case
-from utils import item_text, load_data, query_text, save_predictions, train_val_split, write_submission
+from utils import item_text, load_data, query_text, save_predictions, set_seed, train_val_split, write_submission
 
 
 def z(x):
@@ -58,6 +58,7 @@ def top10(s, idx):
 
 
 def main(args):
+    set_seed()  # nothing below draws from the global generators; fixed anyway (course rule)
     out = Path(args.out_dir)
     sub = out / "submissions"
     sub.mkdir(parents=True, exist_ok=True)

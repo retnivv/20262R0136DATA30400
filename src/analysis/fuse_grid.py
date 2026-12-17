@@ -13,12 +13,12 @@ import numpy as np
 sys.path.insert(0, "src")
 from final_fuse import inv_softmax, top10, z
 from two_case import CatalogTime, FieldModel, Gate, TimeModel, lsm, memory_features, review_times, two_case
-from utils import load_data, train_val_split, write_submission
+from utils import load_data, set_seed, train_val_split, write_submission
 
 ap = argparse.ArgumentParser()
 ap.add_argument("scores"); ap.add_argument("out_dir"); ap.add_argument("--dense", nargs="*", default=[]); ap.add_argument("--set", nargs="+", required=True); ap.add_argument("--cat_pred", default=None)
 ap.add_argument("--student_id", default="2021190616"); ap.add_argument("--data_dir", default="data")
-A = ap.parse_args(); t0 = time.time()
+A = ap.parse_args(); t0 = time.time(); set_seed()
 cat, full, test = load_data(A.data_dir); tr, va = train_val_split(full); n = len(cat)
 ids = np.array([c["item_id"] for c in cat]); pos = {c["item_id"]: i for i, c in enumerate(cat)}
 gv = np.array([pos[q["item_id"]] for q in va]); qids = [q["query_id"] for q in test]
