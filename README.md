@@ -11,7 +11,7 @@ DATA304 (2026 Fall) final project: match a group of 5 reviews to the product the
 | `run_final.sh` | the final pipeline, all steps, from the raw data to `2021190616_final.csv` |
 | `run_baselines.sh`, `run_finetune.sh` | baselines: BM25, zero-shot dense retrieval, fine-tuning with learning-to-rank |
 | `src/` | the code the three scripts call (table at the end) |
-| `src/analysis/` | ablation files, the baseline without a neural model, the retraining check |
+| `src/analysis/` | ablation files, the baseline without a neural model, the retraining check, the e5 loss comparison and the negative results of the report |
 | `aws_final_cell.py` | one SageMaker notebook cell that calls `run_final.sh` step by step (how the submitted run was started) |
 | `data/` | the provided dataset, gzip-compressed |
 | `llm_logs/` | every GPT-4o mini prompt and output, with the call count |
@@ -33,7 +33,7 @@ Two ways. Both use the same command and write `./2021190616_final.csv`.
 
 ### A. Quick reproduction from the saved files (CPU, about 8 minutes)
 
-1. Download `state_e5_dapt_full.zip` (1.66 GB): **Google Drive link: (added before the deadline)**
+1. Download `state_e5_dapt_full.zip` (1.66 GB): https://drive.google.com/file/d/1eCjCcCOm0y75pMuvJJQ1BFieUJBlxoxS/view?usp=sharing
 2. Unpack it into the repository and run the pipeline:
 
 ```bash
@@ -149,6 +149,37 @@ python src/analysis/fuse_grid.py final_ce_e5_dapt outputs --dense outputs/cands/
 | train items from outside the top-100 | `out=0` | 0.88357 | -0.23 |
 | hubness reduction | file `2021190616_best_e5_dapt_nohub.csv` of `run_final.sh` | 0.87259 | -1.33 |
 
+## Numbers of the report and the commands behind them
+
+All commands run from the repository root after way A or B above (they read `outputs/`). GPU rows took the times shown on a laptop RTX 4060 (8 GB); every script prints validation Recall@10 and writes a Kaggle file under its output folder.
+
+**Table 1, e5 bi-encoder rows** (all `intfloat/e5-base`, review chunks of <= 510 tokens unless noted)
+
+| report row | command | val / Kaggle |
+|---|---|---|
+| listwise loss (the `bi` step trained again) | `bash src/analysis/bi_e5_retrain_local.sh` | 0.6465 / 0.6835 |
+| pointwise, pairwise loss | `bash src/analysis/bi_e5_losses_local.sh` (about 3 h each) | 0.4815 / 0.5278, 0.6175 / 0.6582 |
+| reviews concatenated and cut at 384 tokens; hybrid without hard negatives | `bash src/analysis/bi_e5_ablations_local.sh` (after the loss runs; also fuses every model with BM25) | 0.6085 / 0.6458; 0.6900 / 0.6965 |
+| BM25 + BERT bi-encoder | `RETRIEVER=bert CE_INIT=bert TEACHER_DEPTHS="30 50 100" bash run_final.sh data 2021190616`, hybrid stage | 0.6640 / 0.6719 |
+
+The other rows of Table 1 are in "Baselines and stages" above.
+
+**Table 3, rows not in the ablation table above** (same `fuse_grid.py` command and `BEST` settings)
+
+| report row | how | Kaggle |
+|---|---|---|
+| neither of the two review-to-review text scores | `--set ab_notext:$BEST,zr=0,zd=0` | 0.87813 |
+| re-ranking depth 30 instead of 100 | final cross-encoder scores cut to the hybrid top-30 (`final_ce_e5_dapt_d30`), then the `BEST` settings | 0.85436 |
+| no cross-encoder | the hybrid score in place of the cross-encoder score (`ce = hyb`, `w = 0`), then the `BEST` settings | 0.85980 |
+
+**Negative results (i)-(iii) of the report** (CPU)
+
+| idea | command | result |
+|---|---|---|
+| (i) learned combiner (gradient-boosted trees) | `bash src/analysis/ltr_e5_rerun.sh` (runs `src/ltr_fuse.py`) | CV 0.868, Kaggle 0.57961 |
+| (ii) category of the query | `python src/category_signal.py --hybrid hybrid_e5 --rerank final_ce_e5_dapt --w_hyb 1.0 --cat_norm raw` | val +0.3 with the true leaf category |
+| (iii) score propagation over an item graph | `python src/analysis/graph_e5_probe.py` (23 min) | val and Kaggle within noise |
+
 ## Source files
 
 | file | what |
@@ -164,6 +195,7 @@ python src/analysis/fuse_grid.py final_ce_e5_dapt outputs --dense outputs/cands/
 | `src/review_match.py` | review-to-review bi-encoder |
 | `src/final_fuse.py`, `src/two_case.py` | score fusion and Kaggle files |
 | `src/pack_state.py` | pack / unpack the files of a run (the Google Drive archive) |
+| `src/ltr_fuse.py`, `src/category_signal.py` | negative results (i) and (ii) of the report |
 | `src/eda.py` | dataset statistics and plots |
 | `src/gpt_synth_reviews.py` | the GPT-4o mini pilot (see "LLM usage") |
 
