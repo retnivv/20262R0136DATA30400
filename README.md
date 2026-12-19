@@ -19,13 +19,13 @@ DATA304 (2026 Fall) final project: match a group of 5 reviews to the product the
 ## Setup
 
 ```bash
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+python -m venv .venv && source .venv/bin/activate   # Python 3.11-3.13; Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
 The provided dataset is in the repo (`data/catalog.json.gz`, `train_gold.json.gz`, `test_queries.json.gz`, `category_taxonomy.txt`; 63 MB instead of 191 MB) and is read as is. Nothing has to be downloaded or unpacked. The `.gz` files are byte-for-byte the provided JSON files. Every script takes the data folder as an argument (`--data_dir`, default `data`; first argument of the `.sh` scripts).
 
-Seeds are fixed to 42 for Python, NumPy, PyTorch and CUDA (`src/utils.py`, `set_seed`). The submitted run used one NVIDIA L4 (24 GB), torch 2.10.0+cu128, transformers 5.20.2.
+Seeds are fixed to 42 for Python, NumPy, PyTorch and CUDA (`src/utils.py`, `set_seed`). The submitted run used one NVIDIA L4 (24 GB), torch 2.10.0+cu128, transformers 5.20.2. The quick reproduction was checked with Python 3.13.5 and exactly the versions of `requirements.txt`. The full run downloads `bert-base-uncased` and `intfloat/e5-base` from the Hugging Face Hub once.
 
 ## Reproducing the final submission
 
@@ -207,8 +207,6 @@ Only checkpoints whose training data is documented and that were not trained on 
 |---|---|---|
 | `bert-base-uncased` | start of the cross-encoders (through the `dapt` step) | BookCorpus + English Wikipedia, masked language modelling + next sentence prediction (model card) |
 | `intfloat/e5-base` (v1) | start of the bi-encoder and of the review-to-review encoder | initialised from `bert-base-uncased`; contrastive pretraining on CCPairs (Wikipedia, Reddit, Common Crawl web pages, StackExchange, S2ORC, news, and smaller QA collections), then supervised training on NLI, MS MARCO passage ranking and NQ. The model card refers to the paper for the training details: Wang et al., "Text Embeddings by Weakly-Supervised Contrastive Pre-training", arXiv:2212.03533 (Sections 3, 4.2, 5.1 and Appendix A). No Amazon dataset is among the training data. |
-
-`intfloat/e5-base-v2` is not used: its training data is not documented.
 
 ## LLM usage
 
